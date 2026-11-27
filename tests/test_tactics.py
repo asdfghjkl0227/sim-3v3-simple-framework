@@ -115,8 +115,8 @@ class TacticalScenarios(unittest.TestCase):
             1:RobotState(1,Pose2D(-6.5,0.)),2:RobotState(2,Pose2D(0.,1.)),
             3:RobotState(3,Pose2D(1.,-1.))})
         self.tick(ctx)
-        self.assertEqual(self.players[0].action,'penalty:clear')
-        self.assertTrue(self.players[0].is_kicking)
+        self.assertEqual(self.players[0].action,'defend:chase')
+        self.assertFalse(self.players[0].is_kicking)
         self.assertNotEqual(self.store.tactics.anchor_id,1)
         self.assertEqual(sum(p.action=='cover:goal' for p in self.players),1)
 

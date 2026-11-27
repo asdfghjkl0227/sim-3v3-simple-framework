@@ -34,18 +34,24 @@ class LooseBallScenarios(unittest.TestCase):
     def test_winning_race_overrides_expired_retreat_and_stale_opponent_possession(self):
         intents=self.plan(self.ctx,(-1.2,0.))
         self.assertEqual(self.store.tactics.possession,'theirs')
-        self.assertEqual(intents[1].role,'press:tackle')
+        self.assertEqual(intents[1].role,'defend:chase')
         self.assertIsNotNone(intents[1].kick_target)
         self.assertGreater(intents[1].kick_target[0],self.ctx.ball.x)
-        self.assertEqual(sum(a.role=='press:tackle' for a in intents.values()),1)
+        self.assertEqual(sum(a.role=='defend:chase' for a in intents.values()),1)
         self.assertTrue(any(a.role=='cover:goal' for a in intents.values()))
         self.assertLessEqual(self.store.tactics.counterpress_until,.8)
 
-    def test_slow_free_ball_with_head_start_immediately_starts_clearance(self):
+    def test_slow_free_ball_is_chased_before_near_ball_clearance(self):
         for p in self.players:p.context=self.ctx
         SoccerSimAgent.play(self.ctx,self.players,self.store)
         winner=self.players[0]
-        self.assertEqual(winner.action,'press:tackle')
+        self.assertEqual(winner.action,'defend:chase')
+        self.assertFalse(winner.is_kicking)
+        self.assertEqual(winner._backend.calls[-1][0],'velocity')
+        near=replace(self.ctx,now=1.1,teammates={**self.ctx.teammates,
+            1:RobotState(1,Pose2D(-2.6,.1))})
+        for p in self.players:p.context=near
+        SoccerSimAgent.play(near,self.players,self.store)
         kick=next(c for c in winner._backend.calls if c[0]=='kick')
         self.assertGreater(math.cos(kick[1]+winner.pose.theta),0.)
         self.assertEqual(kick[2],SHOT_POWER)
@@ -62,7 +68,7 @@ class LooseBallScenarios(unittest.TestCase):
             1:RobotState(1,Pose2D(0.,1.)),2:RobotState(2,Pose2D(3.,-1.)),
             3:RobotState(3,Pose2D(-6.,0.))})
         intents=self.plan(ctx)
-        self.assertEqual(intents[3].role,'penalty:clear')
+        self.assertEqual(intents[3].role,'defend:chase')
         self.assertEqual(intents[1].role,'cover:goal')
         self.assertEqual(self.store.tactics.anchor_id,1)
         self.assertGreater(intents[3].kick_target[0],0.)
@@ -72,15 +78,15 @@ class LooseBallScenarios(unittest.TestCase):
             TeamState(team_number=1,score=2),TeamState(team_number=2,score=0))))
         intents=self.plan(ctx)
         self.assertEqual(self.store.tactics.mode,'possession')
-        self.assertEqual(intents[1].role,'press:tackle')
+        self.assertEqual(intents[1].role,'defend:chase')
 
     def test_blocked_center_chooses_forward_or_wide_clearance(self):
         ctx=replace(self.ctx,opponents={
             4:RobotState(4,Pose2D(0.,0.)),5:RobotState(5,Pose2D(1.,-1.))})
         intents=self.plan(ctx)
-        self.assertEqual(intents[1].role,'press:tackle')
+        self.assertEqual(intents[1].role,'defend:chase')
         target=intents[1].kick_target
-        self.assertEqual(target[1],0.)  # 最新要求拿到出脚机会直接射门。
+        self.assertGreater(abs(target[1]),0.)  # 中路被堵时，仍立即大脚走较空的前方通道。
         self.assertGreater(target[0],ctx.ball.x)
 
     def test_opponent_reaching_ball_cancels_race_without_reopening_counterpress(self):

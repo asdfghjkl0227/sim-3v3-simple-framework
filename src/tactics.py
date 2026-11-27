@@ -4,10 +4,12 @@ import logging
 import math
 from itertools import permutations
 from typing import TypedDict
+from .framework.types import GameState, SetPlay
 
 from .param import *
 from .evaluation import MatchEvaluation
 from .utils.rules import legal_target, goal_danger
+from .utils.obstacles import Obstacle
 
 _log = logging.getLogger(__name__)
 
@@ -32,6 +34,18 @@ def lane_clearance(start,end,robots):
             clearance = min(clearance,math.hypot(robot.pose.x-start[0]-t*dx,
                                                robot.pose.y-start[1]-t*dy))
     return clearance
+
+
+def attacking_support_discs(context,handler,target):
+    """第二进攻人让出处理者、球和实际出球通道，约束目标也约束行走路线。"""
+    ball = (context.ball.x,context.ball.y)
+    length = distance(ball,target)
+    steps = max(1,math.ceil(length/ATTACK_SHOT_LANE_STEP_M))
+    return [Obstacle(*point_of(handler),ATTACK_SUPPORT_HANDLER_GAP_M),
+            Obstacle(*ball,ATTACK_SUPPORT_BALL_GAP_M),
+            *(Obstacle(ball[0]+(target[0]-ball[0])*i/steps,
+                       ball[1]+(target[1]-ball[1])*i/steps,ATTACK_SHOT_LANE_RADIUS_M)
+              for i in range(1,steps+1))]
 
 
 @dataclass(frozen=True)
@@ -67,6 +81,7 @@ class TeamTactics:
         self.opponent_restart_press_until = 0.0
         self.opponent_kickoff_defense = False
         self.attacker_id = None
+        self.defensive_chaser_id = None
         self.attacker_since = 0.0
         self.anchor_id = None
         self.shot_aim = None
@@ -80,9 +95,11 @@ class TeamTactics:
         self.last_update = None
         self._last_mode_log = None
         self.mark_assignments = {}
+        self.support_side = None
         self.evaluation: MatchEvaluation | None = None
 
     def reset(self):
+        self.defensive_chaser_id = None
         self.pass_plan = None
         self.attacker_id = None
         self.anchor_id = None
@@ -101,6 +118,7 @@ class TeamTactics:
         self.velocities.clear()
         self.last_update = None
         self.mark_assignments.clear()
+        self.support_side = None
         self.last_passer = None
         self.run_until = 0.0
 
@@ -456,7 +474,8 @@ class TeamTactics:
         f = context.field
         if ball[0]<=-f.length/2+f.penalty_area_length and abs(ball[1])<=f.penalty_area_width/2:
             self.pass_plan = None
-            return Intent('penalty:clear',intercept,handler.clearance_target(),SHOT_POWER)
+            target = handler.clearance_target()
+            return Intent('penalty:clear',intercept,target,handler.strike_power(target,clearance=True))
         if self.pass_plan is not None and not self.pass_plan['launched']:
             if self.pass_plan['passer'] == handler.id:
                 role = 'boundary:pass' if self.pass_plan.get('boundary') else 'pass'
@@ -479,12 +498,9 @@ class TeamTactics:
         goal = self._goal_target(context)
         if distance(point_of(handler),ball)<=BALL_KICK_ENGAGE_M or handler.is_kicking:
             self.pass_plan=None
-            return Intent('shoot',intercept,goal,SHOT_POWER)
-        option=self._pass_option(context,handler,rest,motion)
-        if option is not None and self.possession=='ours':
-            self._start_pass(context,handler,option)
-            return Intent('pass',intercept,option[2],option[3])
-        return Intent('advance',intercept,goal,SHOT_POWER)
+            return Intent('shoot',intercept,goal,handler.strike_power(goal))
+        # 中路优先大脚向门，第二进攻人负责前插和二点，不在远处等传球准备。
+        return Intent('advance',intercept,goal,handler.strike_power(goal))
 
     def _marking(self,context,players,handler,holder,compact):
         """一人盯一人，持球者的防守人占球与球门之间；最短总走位带迟滞。"""
@@ -562,7 +578,7 @@ class TeamTactics:
         ball = (context.ball.x,context.ball.y)
         if distance(point_of(player),ball) <= TACKLE_ENGAGE_M or (player.is_kicking and distance(point_of(player),ball)<=KICK_EXIT_M):
             target = self._goal_target(context)
-            return Intent(role,ball,target,SHOT_POWER)
+            return Intent(role,ball,target,player.strike_power(target,tackle=True))
         intercept,_ = motion.intercept(context,player.pose)
         return Intent('press:approach' if role=='press:tackle' else role,intercept or ball,receive=True)
 
@@ -578,13 +594,76 @@ class TeamTactics:
             self.attacker_id,self.attacker_since = best.id,context.now
         return best
 
+    def prepare_defensive_chase(self,context,players,motion):
+        """先于普通脱困锁定追球人；只有任务结束或该人不可用才重新选择。"""
+        g,ball = context.game,context.ball
+        eligible = [p for p in players if p.pose is not None and not p.is_penalized
+                    and not p.is_fallen and not p._recovering and p.mode == 'walk'
+                    and context.now >= p._recovery_soft_until]
+        current = next((p for p in eligible if p.id == self.defensive_chaser_id),None)
+        if (g is None or ball is None or g.state != GameState.PLAYING or g.stopped
+                or g.set_play != SetPlay.NONE or g.secondary_time > 0
+                or ball.x >= HOME_HALF_TRIGGER_X_M or not eligible
+                or any(distance(point_of(p),(ball.x,ball.y)) <= DEFENSIVE_CHASE_KICK_REACH_M
+                       for p in eligible)
+                or (current is None and any(p.clearance_followup_ready() for p in eligible))):
+            self.defensive_chaser_id = None
+            return None
+        if current is None:
+            goal = (-context.field.length/2,0.)
+            keeper = next((p for p in eligible if p.id == self.anchor_id),None)
+            keeper = keeper or min(eligible,key=lambda p:distance(point_of(p),goal))
+            field = [p for p in eligible if p is not keeper]
+            crossing = motion.crossing_y(goal[0]+DEFEND_KEEPER_LINE_M)
+            incoming = (motion.speed>KEEPER_FAST_SHOT_MPS and motion.velocity[0]<KEEPER_INCOMING_VX_MPS
+                        and crossing is not None and abs(crossing)<=context.field.goal_width/2+GOAL_DANGER_WIDTH_MARGIN_M)
+            kd = distance(point_of(keeper),(ball.x,ball.y))
+            sweep = (kd<=KEEPER_CLEAR_REACH_M or
+                     (not incoming and ball.x<=goal[0]+context.field.penalty_area_length
+                      and kd<=KEEPER_CONTEST_REACH_M and kd+KEEPER_CONTEST_ADVANTAGE_M<min(
+                          (distance(point_of(p),(ball.x,ball.y)) for p in field),default=math.inf)))
+            candidates = eligible if sweep or not field else field
+            current = min(candidates,key=lambda p:distance(point_of(p),(ball.x,ball.y)))
+            self.defensive_chaser_id = current.id
+            current._retreating = False
+            current._rescue_target = None
+        return current.id
+
+    def _plan_defensive_chase(self,context,players,motion):
+        chaser = next(p for p in players if p.id == self.defensive_chaser_id)
+        rest = [p for p in players if p is not chaser]
+        self.attacker_id = chaser.id
+        self.pass_plan = None
+        keeper = next((p for p in rest if p.id == self.anchor_id),None)
+        keeper = keeper or min(rest,key=lambda p:distance(point_of(p),(-context.field.length/2,0.)),default=None)
+        if keeper is not None:self.anchor_id = keeper.id
+        result = {chaser.id:Intent('defend:chase',(context.ball.x,context.ball.y),
+                                  chaser.clearance_target(),CLEARANCE_POWER)}
+        cover = self._keeper_target(context,motion)
+        for p in rest:
+            result[p.id] = (Intent('cover:goal',cover) if p is keeper else
+                            Intent('press:outlet',self._cover_target(context,cover)))
+        return result
+
     def plan(self,context,players,motion):
-        """统一控球压迫：不按比分/半场/反抢计时退守，只保留一个球门保护者。"""
+        """一人独占出脚，两人积极进攻；失球后一压一封，门将保护最后线路。"""
         if not players or context.ball is None:
             return {}
         self._update_teammate_velocity(context,players)
         self._update_possession(context,players)
-        self._update_pass(context,players,motion)
+        self.mode = 'possession'
+        if self.prepare_defensive_chase(context,players,motion) is not None:
+            return self._plan_defensive_chase(context,players,motion)
+        shot_options = [p for p in players if p.shot_priority_ready()]
+        if self.pass_plan is not None and self.pass_plan['launched'] and self.possession != 'theirs':
+            # 真正飞行中的传球仍由接球人处理；到其脚下即可转射门，旧传球人不追回。
+            shot_options = [p for p in shot_options if p.id == self.pass_plan['receiver']]
+        follow_clearers = [p for p in players if p.clearance_followup_ready()]
+        home_clear = (context.ball.x < HOME_HALF_TRIGGER_X_M or bool(follow_clearers)) and not shot_options
+        if home_clear or shot_options:
+            self.pass_plan = None  # 本方先解围，对方脚下球先射门，不等过时的准备计划。
+        else:
+            self._update_pass(context,players,motion)
         self.mode = 'possession'
         ball = (context.ball.x,context.ball.y)
         goal = (-context.field.length/2,0.)
@@ -606,7 +685,12 @@ class TeamTactics:
         if incoming and field and not sweep:
             goalside=[p for p in field if p.pose.x<=ball[0]+TACKLE_GOALSIDE_MARGIN_M]
             candidates=goalside or field
-        if goal_danger(context):
+        # 门将第一脚被挡回后，只要仍有近身机会，就允许继续；不因退回门将角色中断。
+        candidates = [*candidates,*(p for p in follow_clearers if p not in candidates)]
+        if shot_options:
+            handler = self._choose_tackler(context,shot_options)
+            intercept = ball
+        elif goal_danger(context) or home_clear:
             handler = self._choose_tackler(context,candidates)
             intercept = ball if motion.speed<=RECEIVE_SPEED_MPS else motion.intercept(context,handler.pose)[0] or ball
             self.pass_plan = None
@@ -617,17 +701,65 @@ class TeamTactics:
             handler=keeper
             self.attacker_id=keeper.id
             intercept=motion.intercept(context,keeper.pose)[0] or ball
+        threatened = self.possession == 'theirs'
+        plan = self.pass_plan
+        if plan is not None and not threatened and not goal_danger(context):
+            locked_id = plan['receiver'] if plan['launched'] else plan['passer']
+            locked = next((p for p in players if p.id == locked_id),None)
+            if locked is not None:
+                handler = locked
+                self.attacker_id = locked.id
+                intercept = motion.intercept(context,locked.pose)[0] or ball
+        else:
+            # 第二防守者脚边出现机会时，明确交接处理权后再出脚，绝不双人抢踢。
+            contact = min(players,key=lambda p:distance(point_of(p),ball))
+            if (distance(point_of(contact),ball) <= RECEIVE_REACH_M
+                    and distance(point_of(contact),ball)+TACKLE_SWITCH_ADVANTAGE_M
+                        < distance(point_of(handler),ball)):
+                handler = contact
+                self.attacker_id,self.attacker_since = contact.id,context.now
+                intercept = ball
+        side_shot = False
+        non_owned = self.possession != 'ours'
+        continuing_side = handler.action == 'recover:side_shot'
+        if (not home_clear and not shot_options and (non_owned or continuing_side)
+                and not goal_danger(context) and handler is not keeper):
+            side_options = [p for p in field if p.recovery_side_ready()
+                            and (p is handler or distance(point_of(p),ball)+TACKLE_SWITCH_ADVANTAGE_M
+                                 < distance(point_of(handler),ball))]
+            # 已在脚边处理或已启动 SDK 的争球者优先，不能因侧前方机会每帧换人。
+            committed = (handler.is_kicking and distance(point_of(handler),ball) <= KICK_EXIT_M)
+            close_handler = distance(point_of(handler),ball) <= RECEIVE_REACH_M
+            # 同一处理者侧前方到位后直接接续踢球，不为先完成原地转身打断SDK。
+            if handler in side_options:
+                side_shot = True
+                self.pass_plan = None
+            elif side_options and not committed and (not close_handler or handler in side_options):
+                handler = self._choose_tackler(context,side_options)
+                intercept = ball
+                self.pass_plan = None
+                side_shot = True
         rest = [p for p in players if p is not handler]
         anchor = keeper if keeper in rest else min(rest,key=lambda p:distance(point_of(p),goal),default=None)
         if anchor is not None:self.anchor_id=anchor.id
-        threatened = self.possession == 'theirs'
+        # 保留盯人归属供诊断，但只分派下方一压、一封、一守的唯一实际动作。
         holder = min((r for r in context.opponents.values() if r.pose is not None),
                      key=lambda r:distance(ball,(r.pose.x,r.pose.y)),default=None)
         self._marking(context,players,handler,holder,False)
         if goal_danger(context):
-            action=Intent('goal:clear',intercept,handler.clearance_target(),SHOT_POWER)
+            target = handler.clearance_target()
+            action=Intent('goal:clear',intercept,target,handler.strike_power(target,clearance=True))
         elif handler is keeper and ball[0]<=goal[0]+context.field.penalty_area_length:
-            action=Intent('penalty:clear',intercept,handler.clearance_target(),SHOT_POWER)
+            target = handler.clearance_target()
+            action=Intent('penalty:clear',intercept,target,handler.strike_power(target,clearance=True))
+        elif home_clear:
+            target = handler.clearance_target()
+            action=Intent('home:clear',intercept,target,handler.strike_power(target,clearance=True))
+        elif shot_options:
+            target = self._goal_target(context)
+            action=Intent('shoot',ball,target,handler.strike_power(target))
+        elif side_shot:
+            action=Intent('recover:side_shot',ball,self._goal_target(context),SIDE_TACKLE_POWER)
         elif self.pass_plan is not None and self.pass_plan['launched'] and not threatened:
             action=Intent('receive:intercept',self._receive_target(context,handler,motion),receive=True)
         elif (context.now<self.kickoff_follow_until and distance(point_of(handler),ball)>RECEIVE_REACH_M):
@@ -641,23 +773,29 @@ class TeamTactics:
             result[anchor.id]=Intent('cover:goal',self._keeper_target(context,motion))
         for p in rest:
             if p is anchor:continue
+            # 接应是本帧唯一职责，不能先当射门人/门将再被尾部覆盖。
+            if (self.pass_plan is not None and p.id == self.pass_plan['receiver']
+                    and not threatened and not goal_danger(context)):
+                result[p.id] = Intent('receive:ready',self.pass_plan['target'],receive=True)
+                continue
             predicted=motion.predict(context,PRESS_SUPPORT_LOOKAHEAD_S) or ball
-            side=-1. if handler.pose.y>=predicted[1] else 1.
+            if self.support_side is None:
+                self.support_side = 1. if p.pose.y >= ball[1] else -1.
+            side=self.support_side
             if goal_danger(context):
                 target=self._cover_target(context,self._keeper_target(context,motion))
                 role='press:outlet'
             elif threatened or incoming:
-                # 跟上未来球位压迫出球点，取消固定四分之一线与反抢后全员回撤。
-                target=(predicted[0]-PRESS_SUPPORT_DEPTH_M,predicted[1]+side*PRESS_SUPPORT_WIDTH_M)
+                # 第二人直接封球到门的线路，保持在逼抢者后方，不与他一起挤球。
+                length = max(distance(predicted,goal),DEFENSE_SCREEN_DISTANCE_M)
+                target=(predicted[0]+(goal[0]-predicted[0])*DEFENSE_SCREEN_DISTANCE_M/length,
+                        predicted[1]+(goal[1]-predicted[1])*DEFENSE_SCREEN_DISTANCE_M/length)
+                target=(max(self._keeper_target(context,motion)[0]+DEFENSE_SCREEN_KEEPER_GAP_M,target[0]),
+                        max(-DEFENSE_SCREEN_Y_LIMIT_M,min(DEFENSE_SCREEN_Y_LIMIT_M,target[1])))
                 role='press:outlet'
             else:
                 target=(predicted[0]+PASS_RUN_AHEAD_M,predicted[1]+side*TRIANGLE_WIDTH_M)
                 role='triangle:wing'
-            result[p.id]=Intent(role,legal_target(context,target))
-        plan=self.pass_plan
-        if plan is not None and not threatened and not goal_danger(context):
-            receiver=next((p for p in players if p.id==plan['receiver']),None)
-            if receiver is not None:
-                result[receiver.id]=Intent('receive:intercept' if plan['launched'] else 'receive:ready',
-                    self._receive_target(context,receiver,motion) if plan['launched'] else plan['target'],receive=True)
+            discs = attacking_support_discs(context,handler,action.kick_target or self._goal_target(context)) if role=='triangle:wing' else ()
+            result[p.id]=Intent(role,legal_target(context,target,discs))
         return result

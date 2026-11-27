@@ -150,17 +150,17 @@ class EntryCornerPressure(unittest.TestCase):
 
     def test_close_holder_is_tackled_while_another_player_covers_goal(self):
         self.tick(self.defense(-2.))
-        self.assertEqual(self.players[0].action, 'press:tackle')
-        self.assertTrue(self.players[0].is_kicking)
+        self.assertEqual(self.players[0].action, 'defend:chase')
+        self.assertFalse(self.players[0].is_kicking)
         self.assertEqual(self.players[2].action, 'cover:goal')
-        self.assertEqual(sum(p.action == 'press:tackle' for p in self.players), 1)
+        self.assertEqual(sum(p.action == 'defend:chase' for p in self.players), 1)
 
     def test_distant_defender_targets_ball_instead_of_goalside_waiting_point(self):
         self.tick(self.defense(-3.5))
         defender = self.players[0]
-        self.assertEqual(defender.action, 'press:approach')
-        self.assertEqual(defender._nav_goal, (-1., 0.))
-        self.assertTrue(defender.ball_access)
+        self.assertEqual(defender.action, 'defend:chase')
+        self.assertLessEqual(math.dist(defender._nav_goal,(-1.,0.)),CHASE_BEHIND_M+.001)
+        self.assertFalse(defender.ball_access)
         self.assertGreater(defender._backend.calls[-1][1], 0.)
 
     def test_stationary_live_ball_repositions_quickly_towards_play(self):

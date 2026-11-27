@@ -23,7 +23,7 @@ class DefensiveCover(unittest.TestCase):
         motion=BallMotion();motion.update(ctx)
         intents=tactics.plan(ctx,players,motion)
         self.assertEqual(intents[1].role,'cover:goal')
-        self.assertEqual(intents[2].role,'press:tackle')
+        self.assertEqual(intents[2].role,'home:clear')
         self.assertEqual(intents[3].role,'press:outlet')
         self.assertLess(intents[3].target[0],ctx.ball.x)
         self.assertIsNotNone(intents[2].kick_target)

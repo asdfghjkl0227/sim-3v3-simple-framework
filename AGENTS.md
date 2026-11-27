@@ -4,6 +4,8 @@ Booster Champion 3V3 仿真机器人足球赛的策略 Agent：Python 编写，�
 
 本文件是 AI 助手修改本项目的指引。改代码前先读完本文，再按“改动定位”只读目标文件，不要通读整个仓库。
 
+当前版本的详细代码导览见 [CODEBASE_GUIDE.md](CODEBASE_GUIDE.md)。新对话先读其第 0～4 节，再按任务阅读相关章节；修改前核对版本和目标函数的当前实现，改动后同步更新相关说明与版本指纹。导览是定位工具，当前磁盘代码及已加载的赛事技能仍是判断依据。
+
 ## 0. 先找 3v3 技能
 
 先看当前环境的技能列表里有没有 Booster 3v3 足球技能（较新的开发环境预装为 `booster-3v3-soccer`，旧环境可能没有或名称不同）。列表里看不到时，检查默认安装位置 `%USERPROFILE%\.booster-ai\data\builtin\skills\booster-3v3-soccer\SKILL.md`（即 `~/.booster-ai/data/builtin/skills/booster-3v3-soccer/`）。

@@ -55,7 +55,7 @@ class ActiveGoalkeeping(unittest.TestCase):
         self.assertIsNone(intents[1].kick_target)
         self.assertEqual(intents[1].target[0],-6.5)
         advanced = replace(self.ctx,teammates={**self.ctx.teammates,
-            1:RobotState(1,Pose2D(-5.75,0.))})
+            1:RobotState(1,Pose2D(-5.3,0.))})
         intents = self.plan(advanced,(-3.,0.))
         self.assertIsNotNone(intents[1].kick_target)
 
@@ -97,7 +97,7 @@ class ActiveGoalkeeping(unittest.TestCase):
         self.assertFalse(any(p.is_kicking for p in self.players))
         released = replace(ctx,now=.1,ball=BallState(-.2,.3),game=context().game)
         self.tick(released)
-        self.assertEqual(sum(p.action in ('press:tackle','press:approach')
+        self.assertEqual(sum(p.action=='defend:chase'
                              for p in self.players),1)
         self.assertEqual(sum(p.action=='press:outlet' for p in self.players),1)
         self.assertGreater(self.store.tactics.opponent_restart_press_until,released.now)

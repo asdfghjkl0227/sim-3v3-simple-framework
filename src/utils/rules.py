@@ -15,7 +15,7 @@ from ..framework.types import Context, GameState, SetPlay
 from .obstacles import Obstacle
 
 
-def bounds(context, own_half=False, ball_access=False):
+def bounds(context, own_half=False, ball_access=False, *, half_margin=HALF_SAFE_MARGIN_M):
     x = context.field.length / 2 - FIELD_SAFE_MARGIN_M
     y = context.field.width / 2 - FIELD_SAFE_MARGIN_M
     if ball_access and live_ball_access(context) and not own_half:
@@ -38,7 +38,7 @@ def bounds(context, own_half=False, ball_access=False):
             if ball.y > 0:
                 return -x,x,-y,context.field.width/2+TOUCHLINE_ROBOT_EXCURSION_M
             return -x,x,-context.field.width/2-TOUCHLINE_ROBOT_EXCURSION_M,y
-    return -x, -HALF_SAFE_MARGIN_M if own_half else x, -y, y
+    return -x, -half_margin if own_half else x, -y, y
 
 
 def live_ball_access(context):
@@ -95,9 +95,10 @@ def legal_target(context, target, discs=(), own_half=False, *, ball_access=False
     return min(candidates, key=lambda p: math.hypot(p[0]-target[0], p[1]-target[1])) if candidates else None
 
 
-def safe_velocity(context, pose, vx, vy, discs=(), own_half=False, *, ball_access=False):
+def safe_velocity(context, pose, vx, vy, discs=(), own_half=False, *, ball_access=False,
+                  half_margin=HALF_SAFE_MARGIN_M):
     """场地速度闸门；禁区内只允许真实退离，禁区外检查整段路径。"""
-    lo, hi, bottom, top = bounds(context, own_half,ball_access)
+    lo, hi, bottom, top = bounds(context, own_half,ball_access,half_margin=half_margin)
     start = (pose.x, pose.y)
     speed = math.hypot(vx,vy)
     if speed > MAX_LINEAR:

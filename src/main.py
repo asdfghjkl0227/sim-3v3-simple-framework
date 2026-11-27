@@ -24,11 +24,11 @@ from .framework.types import KICKING_TEAM_NONE, Context, GameState, SetPlay
 from .param import *
 from .player import Player
 from .utils import dist, opponent_goal, own_goal
-from .utils.geom import angle_to
+from .utils.geom import angle_to, normalize_angle
 from .utils.obstacles import Obstacle
 from .utils.ball_motion import BallMotion
-from .utils.rules import legal_target, goal_danger
-from .tactics import TeamTactics, lane_clearance
+from .utils.rules import legal_target, goal_danger, safe_push_direction
+from .tactics import TeamTactics, lane_clearance, attacking_support_discs
 from .evaluation import MatchEvaluation
 
 
@@ -127,8 +127,6 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         store.kickoff_taker = None    # 锁定的开球主罚球员 id(每次进入开球时重选)
         store.kickoff_receiver = None
         store.kickoff_side = 1.0
-        store.kickoff_prepare_at = None
-        store.kickoff_committed = False
         store.kickoff_audit_until = 0.0
         store.kickoff_audit_at = None
         store.corner_robot1_locked = False
@@ -136,6 +134,7 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         store.restart_key = None
         store.restart_origin = None
         store.shot_origin = None
+        store.shot_set_play = None
         store.ball_motion = BallMotion()
         store.tactics = TeamTactics()
         store.evaluation = MatchEvaluation()
@@ -192,7 +191,9 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
         # 活性自理 + 过滤出本帧可行动的球员。
         # 先停止/罚下闸门，再允许起身或切模式；未就绪球员不参与角色分配。
         active: list[Player] = []
+        ready: list[Player] = []
         for p in players:
+            p.defensive_chasing = False
             if phase == Phase.STOPPED or p.is_penalized:
                 p.action = "penalized" if p.is_penalized else "stopped"
                 p.stop()
@@ -203,8 +204,19 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
                 p.stop()
             elif not p.ensure_ready():
                 p.action = p.readiness_action
-            elif not (phase == Phase.NORMAL and p.action in
-                      ('cover:goal','mark:goal_cover','protect:goal')) and p.recover_inactivity(
+            else:
+                ready.append(p)
+        chase_id = (store.tactics.prepare_defensive_chase(context,ready,store.ball_motion)
+                    if phase == Phase.NORMAL else None)
+        for p in ready:
+            p.defensive_chasing = p.id == chase_id
+            if p.defensive_chasing:
+                if not p.recover_inactivity(emergency=True,rule_only=True):
+                    active.append(p)
+                continue
+            if not ((phase == Phase.OUR_KICKOFF and p.id == store.kickoff_taker and not p.is_kicking)
+                      or (phase == Phase.NORMAL and p.action in
+                          ('cover:goal','mark:goal_cover','protect:goal'))) and p.recover_inactivity(
                     emergency=phase in (Phase.NORMAL,Phase.OUR_KICKOFF,Phase.OUR_SET_PLAY)):
                 pass
             else:
@@ -290,10 +302,9 @@ def _update_restart(context, store):
         return
     if g.state in (GameState.INITIAL, GameState.READY, GameState.FINISHED):
         store.restart_key = store.restart_origin = store.shot_origin = None
+        store.shot_set_play = None
         store.kickoff_taker = None
         store.kickoff_receiver = None
-        store.kickoff_prepare_at = None
-        store.kickoff_committed = False
         store.corner_robot1_locked = False
         return
     restart = store.cur_phase in (Phase.OUR_KICKOFF, Phase.OPP_KICKOFF,
@@ -306,12 +317,14 @@ def _update_restart(context, store):
         store.restart_key = key
         store.restart_origin = None
         store.shot_origin = None
+        store.shot_set_play = None
         store.kickoff_taker = None
         store.corner_robot1_locked = False
     if store.restart_origin is None and context.ball is not None:
         store.restart_origin = (context.ball.x,context.ball.y)
         # 任何一方重启都保守遵守同一射门距离条件，不猜测谁已触球。
         store.shot_origin = store.restart_origin
+        store.shot_set_play = g.set_play if g.kicking_team == context.team_id else None
 
 
 def _configure_rules(context, players, store, *, restart_players=None):
@@ -327,11 +340,14 @@ def _configure_rules(context, players, store, *, restart_players=None):
         p.kickoff_pass_direction = None
         p.rule_discs = []
         p.rule_own_half = phase in (Phase.READY,Phase.OUR_KICKOFF,Phase.OPP_KICKOFF)
-        p.rule_can_kick = phase == Phase.NORMAL or (
-            ours and p.id == store.kickoff_taker and store.restart_origin is not None)
+        # NORMAL 的出脚权在得到全队唯一意图后才授予，不能全员默认可踢。
+        p.rule_can_kick = (ours and p.id == store.kickoff_taker and store.restart_origin is not None)
         p.rule_shot_origin = store.shot_origin
+        p.rule_restart_type = store.shot_set_play
         p.ball_motion = store.ball_motion
         p.evaluation = store.evaluation
+        if phase != Phase.NORMAL and not p.rule_can_kick and p.is_kicking:
+            p.release_kick()
         if phase in (Phase.OPP_KICKOFF,Phase.OPP_SET_PLAY):
             if store.restart_origin is not None:
                 ox,oy = store.restart_origin
@@ -380,10 +396,7 @@ def _select_closest_attacker(
 
 
 def _act_normal(context: Context, players: list[Player], store) -> None:
-    """NORMAL:距球最近者 attack,剩下人里离己方门最近者 guard,其余 support。
-
-    ``players`` 是本帧可行动球员(已就绪、pose 已知),这里直接挑角色并执行。
-    """
+    """全队先规划，再撤旧出脚任务，最后每人执行一个互斥职责。"""
     if not players:
         return
 
@@ -403,6 +416,14 @@ def _act_normal(context: Context, players: list[Player], store) -> None:
     elif store.prev_phase in (Phase.OPP_KICKOFF,Phase.OPP_SET_PLAY):
         store.tactics.start_opponent_restart_pressure(context,kickoff=store.prev_phase == Phase.OPP_KICKOFF)
     intents = store.tactics.plan(context,players,store.ball_motion)
+    # 先全员交接再下新命令，不能依赖 players 的遍历顺序取消旧踢球者。
+    kicker = next((p for p in players if p.id in intents
+                   and intents[p.id].kick_target is not None),None)
+    for p in players:
+        p.rule_can_kick = p is kicker
+        if p is not kicker and p.is_kicking:
+            p.release_kick()
+    handler = next((p for p in players if p.id == store.tactics.attacker_id),None)
     for p in players:
         intent = intents.get(p.id)
         if intent is None:
@@ -410,10 +431,18 @@ def _act_normal(context: Context, players: list[Player], store) -> None:
             continue
         previous_action = p.action
         p.action = intent.role
+        p.defensive_chasing = intent.role == 'defend:chase'
+        if intent.role == 'triangle:wing' and handler is not None:
+            shot = intents[handler.id].kick_target or store.tactics._goal_target(context)
+            p.rule_discs.extend(attacking_support_discs(context,handler,shot))
         if p.id == store.kickoff_taker and context.now < store.tactics.kickoff_follow_until:
             p.kickoff_pass_direction = store.kickoff_side*KICKOFF_PASS_ANGLE_RAD
-        if intent.receive:
+        if intent.role == 'defend:chase':
+            p.chase_defensively(intent.kick_target,intent.power)
+        elif intent.receive:
             p.receive_ball(intent.target,incoming=intent.role != 'receive:ready')
+        elif intent.role == 'recover:side_shot':
+            p.turn_and_clear(intent.kick_target,intent.power)
         elif intent.kick_target is not None:
             p.play_ball(intent.target,intent.kick_target,intent.power)
         elif intent.role in ('cover:goal','mark:goal_cover','protect:goal'):
@@ -428,47 +457,74 @@ def _act_normal(context: Context, players: list[Player], store) -> None:
             p.move_to_position(intent.target)
 
 
+def _restart_receive_target(context, receiver, taker, desired, preferred=None):
+    """接应者让开主罚接近线与规则保护后的实际出球线，挡线时先就近侧移。"""
+    ball = context.ball
+    direction = preferred if preferred is not None else angle_to(ball.x,ball.y,context.field.length/2,0.)
+    if goal_danger(context) and not taker.rule_own_half:
+        direction = angle_to(ball.x,ball.y,*taker.clearance_target())
+    if (taker.rule_shot_origin is not None
+            and dist(ball.x,ball.y,*taker.rule_shot_origin) <= RESTART_SHOT_DISTANCE_M):
+        direction = safe_push_direction(context,preferred)
+    if direction is None:
+        return legal_target(context,desired,receiver.rule_discs,receiver.rule_own_half)
+    ux,uy = math.cos(direction),math.sin(direction)
+    reaches = [((half if component>0 else -half)-position)/component
+               for position,component,half in ((ball.x,ux,context.field.length/2),
+                                               (ball.y,uy,context.field.width/2)) if component]
+    reach = max(0.,min(reaches))
+    end = (ball.x+ux*reach,ball.y+uy*reach)
+    lane = [Obstacle(c.x,c.y,max(c.radius,RESTART_RECEIVER_LANE_GAP_M))
+            for c in attacking_support_discs(context,taker,end)]
+    start = (taker.pose.x,taker.pose.y)
+    steps = max(1,math.ceil(dist(*start,ball.x,ball.y)/ATTACK_SHOT_LANE_STEP_M))
+    lane.extend(Obstacle(start[0]+(ball.x-start[0])*i/steps,
+                         start[1]+(ball.y-start[1])*i/steps,RESTART_RECEIVER_LANE_GAP_M)
+                for i in range(steps+1))
+    clear = lambda point: all(dist(*point,c.x,c.y)>=c.radius+RULE_TARGET_MARGIN_M for c in lane)
+    current = (receiver.pose.x,receiver.pose.y)
+    blocking = not clear(current)
+    candidates = [desired]
+    for base in (current,desired):
+        for sign in (-1.,1.):
+            candidates.append((base[0]-sign*uy*RESTART_RECEIVER_YIELD_STEP_M,
+                               base[1]+sign*ux*RESTART_RECEIVER_YIELD_STEP_M))
+    projected = [legal_target(context,t,receiver.rule_discs,receiver.rule_own_half) for t in candidates]
+    choices = [t for t in projected if t is not None and clear(t)]
+    receiver.rule_discs.extend(lane)  # 后续行走路径也不能穿回通道。
+    if choices:
+        base = current if blocking else desired
+        return min(choices,key=lambda t:(dist(*base,*t),dist(*desired,*t)))
+    return legal_target(context,desired,receiver.rule_discs,receiver.rule_own_half)
+
+
 def _act_our_kickoff(context: Context, players: list[Player], store) -> None:
-    if context.ball is None:
-        for p in players:p.stop()
+    """主罚直达中心附近后转身踢；另外两人分别接应、保护后场。"""
+    ball = context.ball
+    taker = next((p for p in players if p.id == store.kickoff_taker),None)
+    if ball is None or taker is None:
+        for p in players:
+            p.stop()
         return
-    support = [p for p in players if p.id != store.kickoff_taker]
-    receiver = next((p for p in support if p.id == store.kickoff_receiver),None)
-    if receiver is None and support:
-        def route_cost(p,side):
-            landing=(math.cos(KICKOFF_PASS_ANGLE_RAD)*RESTART_PUSH_LENGTH_M,
-                     side*math.sin(KICKOFF_PASS_ANGLE_RAD)*RESTART_PUSH_LENGTH_M)
-            enemy=min((dist(r.pose.x,r.pose.y,*landing) for r in context.opponents.values()
-                       if r.pose is not None),default=context.field.length)
-            # 起始就选对手更难先到的一侧；选择后锁侧，避免接近时反复转方向。
-            return dist(p.pose.x,p.pose.y,KICKOFF_RECEIVER_X_M,side*KICKOFF_RECEIVER_Y_M)-enemy
-        options = [(route_cost(p,side),p,side) for p in support for side in (1.0,-1.0)]
-        _,receiver,store.kickoff_side = min(options,key=lambda item:item[0])
+    support = [p for p in players if p is not taker]
+    keeper = min(support,key=lambda p:dist(p.pose.x,p.pose.y,*own_goal(context)),default=None)
+    receiver = next((p for p in support if p is not keeper),None)
+    if receiver is not None and receiver.id != store.kickoff_receiver:
         store.kickoff_receiver = receiver.id
-        store.kickoff_committed = False
-    if store.kickoff_prepare_at is None:
-        store.kickoff_prepare_at = context.now
-    target = (KICKOFF_RECEIVER_X_M,store.kickoff_side*KICKOFF_RECEIVER_Y_M)
-    ready = receiver is None or dist(receiver.pose.x,receiver.pose.y,*target)<=KICKOFF_RECEIVER_READY_M
-    if ready or context.now-store.kickoff_prepare_at >= KICKOFF_RECEIVER_WAIT_S:
-        if not store.kickoff_committed:
-            _log.info('KICKOFF_PLAN taker=%s receiver=%s side=%.0f ready=%s (command, not touch)',
-                      store.kickoff_taker,store.kickoff_receiver,store.kickoff_side,ready)
-        store.kickoff_committed = True
+        store.kickoff_side = 1.0 if receiver.pose.y >= 0 else -1.0
+    elif receiver is None:
+        store.kickoff_receiver = None
+    heading = store.kickoff_side*KICKOFF_PASS_ANGLE_RAD
     for p in players:
-        if p.id == store.kickoff_taker:
-            p.kickoff_pass_direction = store.kickoff_side*KICKOFF_PASS_ANGLE_RAD
-            if store.kickoff_committed:
-                p.action='restart:push'
-                p.kick(p.kickoff_pass_direction,RESTART_PUSH_POWER)
-            else:
-                p.action='restart:wait_receiver'
-                p.move_to_position((KICKOFF_TAKER_READY_X_M,-store.kickoff_side*KICKOFF_TAKER_READY_Y_M))
+        if p is taker:
+            p.kickoff_pass_direction = heading
+            p.take_kickoff((ball.x+math.cos(heading),ball.y+math.sin(heading)))
         elif p is receiver:
-            p.action='restart:receive_ready'
-            p.move_to_position(target)
+            p.action = 'restart:receive_ready'
+            desired = (KICKOFF_RECEIVER_X_M,store.kickoff_side*KICKOFF_RECEIVER_Y_M)
+            p.move_to_position(_restart_receive_target(context,p,taker,desired,heading))
         else:
-            p.action='restart:wait'
+            p.action = 'restart:cover'
             p.wait_away((-context.field.length/2+DEFEND_KEEPER_LINE_M,0.))
 
 
@@ -478,33 +534,35 @@ def _act_our_restart(context, players, store):
             p.stop()
         return
     support = [p for p in players if p.id != store.kickoff_taker]
-    receiver = None
-    receive_ready = (KICKOFF_RECEIVER_X_M,KICKOFF_RECEIVER_Y_M)
-    if store.cur_phase == Phase.OUR_KICKOFF and support:
-        receiver = min(support,key=lambda p:dist(p.pose.x,p.pose.y,*receive_ready))
-    keepers = [p for p in support if p is not receiver]
-    keeper = min(keepers,key=lambda p:dist(p.pose.x,p.pose.y,-context.field.length/2,0.)) if keepers else None
+    keeper = min(support,key=lambda p:dist(p.pose.x,p.pose.y,-context.field.length/2,0.)) if support else None
+    receiver = next((p for p in support if p is not keeper),None)
+    side = -1.0 if context.ball.y >= 0 else 1.0
+    receive_ready = legal_target(context,(context.ball.x+RESTART_RECEIVER_ADVANCE_M,
+                                          context.ball.y+side*RESTART_RECEIVER_WIDTH_M))
+    origin = getattr(store,'restart_origin',None) or (context.ball.x,context.ball.y)
+    taker = next((p for p in players if p.id == store.kickoff_taker),None)
+    if (get_set_play_type(context) == SetPlay.THROW_IN and origin[0] < 0
+            and taker is not None and taker.pose is not None):
+        # 以主罚当前位置为基准拉长原接应方向，保持力度和其他重启的站位。
+        tx,ty = taker.pose.x,taker.pose.y
+        receive_ready = legal_target(context,(
+            tx+(receive_ready[0]-tx)*OUR_HALF_THROW_RECEIVER_DISTANCE_SCALE,
+            ty+(receive_ready[1]-ty)*OUR_HALF_THROW_RECEIVER_DISTANCE_SCALE))
     for p in players:
         if p.id == store.kickoff_taker:
             p.action = "restart:push"
             # SDK 自主接近定位球，避免先走局部接近点再反复取消任务。
             p.kick(angle_to(context.ball.x,context.ball.y,
-                            context.field.length/2,0.),KICK_POWER_OUR_KICKOFF)
+                            context.field.length/2,0.),SHOT_POWER)
         elif p is receiver:
             p.action = 'restart:receive_ready'
-            # 靠近斜向出球一侧、保持己方半场及中圈外；不再退到3.6米等待点。
-            p.move_to_position(receive_ready)
+            # 第二人提前向前侧接应，主罚仍独占出脚权。
+            target = (_restart_receive_target(context,p,taker,receive_ready)
+                      if taker is not None else receive_ready)
+            p.move_to_position(target)
         else:
-            p.action = "restart:wait"
-            if p is keeper:
-                target = (-context.field.length/2+DEFEND_KEEPER_LINE_M,0.)
-            elif store.cur_phase == Phase.OUR_KICKOFF:
-                target = (READY_PRESS_X_M,(p.id % 2 * 2-1)*WAIT_BALL_DISTANCE_M)
-            else:
-                side = -1.0 if context.ball.y >= 0 else 1.0
-                target = (context.ball.x-RESTART_SUPPORT_DEPTH_M,
-                          context.ball.y+side*WAIT_BALL_DISTANCE_M)
-            p.wait_away(target)
+            p.action = "restart:cover"
+            p.wait_away((-context.field.length/2+DEFEND_KEEPER_LINE_M,0.))
 
 
 def _act_opp_kickoff(context: Context, players: list[Player]) -> None:
@@ -562,7 +620,7 @@ def _act_our_corner(context,players,store):
     for p in players:
         if p is taker:
             p.action = 'corner:take'
-            p.kick(angle_to(ball[0],ball[1],context.field.length/2,0.),KICK_POWER_OUR_KICKOFF)
+            p.kick(angle_to(ball[0],ball[1],context.field.length/2,0.),SHOT_POWER)
             continue
         nearest = projection((p.pose.x,p.pose.y))
         # 让路约束只作用于队友，不限制主罚的SDK接近路线。
@@ -584,7 +642,7 @@ def _act_our_corner(context,players,store):
             p.action = 'corner:yield'
         else:
             desired = target
-            p.action = 'corner:support'
+            p.action = 'corner:cover' if p is keeper else 'corner:support'
         if desired is not None:
             occupied.append(Obstacle(desired[0],desired[1],READY_TEAM_SEPARATION_M))
         p.move_to_position(desired)
@@ -615,10 +673,19 @@ def _wait_restart(context, players):
     assignment = min(permutations(targets,len(field)),key=lambda ts:sum(
         dist(p.pose.x,p.pose.y,*t) for p,t in zip(field,ts)),default=())
     positions = {p.id:t for p,t in zip(field,assignment)}
-    for p in players:
-        p.action = "opponent_restart:screen"
+    kind = get_set_play_type(context)
+    prefix = ('opponent_goal_kick' if kind == SetPlay.GOAL_KICK else
+              'opponent_corner' if kind == SetPlay.CORNER_KICK else 'opponent_restart')
+    occupied = []
+    order = ([keeper] if keeper is not None else [])+[p for p in players if p is not keeper]
+    for p in order:
+        p.action = prefix+(':keeper' if p is keeper else
+                          ':press_ready' if positions[p.id] == targets[0] else ':screen')
         target = (-context.field.length/2+DEFEND_KEEPER_LINE_M,0.) if p is keeper else positions[p.id]
+        p.rule_discs.extend(occupied)
         target = legal_target(context,target,p.rule_discs,p.rule_own_half)
+        if target is not None:
+            occupied.append(Obstacle(*target,READY_TEAM_SEPARATION_M))
         p.move_to_position(target)
 
 

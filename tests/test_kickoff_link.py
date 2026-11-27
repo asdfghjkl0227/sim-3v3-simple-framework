@@ -16,7 +16,7 @@ class KickoffLink(unittest.TestCase):
         SoccerSimAgent.init_store(None,self.store)
         self.players=[Player(i,SimpleNamespace(team_id=1),Backend()) for i in (1,2,3)]
         self.ctx=replace(context(kicking_team=1,secondary_time=10),teammates={
-            1:RobotState(1,Pose2D(-.4,-.3)),2:RobotState(2,Pose2D(-2.3,0.)),
+            1:RobotState(1,Pose2D(-.25,-.2,KICKOFF_PASS_ANGLE_RAD)),2:RobotState(2,Pose2D(-2.3,0.)),
             3:RobotState(3,Pose2D(-6.5,0.))})
 
     def tick(self,ctx):
@@ -34,12 +34,13 @@ class KickoffLink(unittest.TestCase):
         for side in (1.,-1.):
             self.setUp()
             ctx=replace(self.ctx,teammates={**self.ctx.teammates,
+                1:RobotState(1,Pose2D(-.25,-side*.2,side*KICKOFF_PASS_ANGLE_RAD)),
                 2:RobotState(2,Pose2D(KICKOFF_RECEIVER_X_M,side*KICKOFF_RECEIVER_Y_M))})
             self.tick(ctx)
             command=next(c for c in self.players[0]._backend.calls if c[0]=='kick')
             direction=command[1]+self.players[0].pose.theta
             self.assertAlmostEqual(direction,side*KICKOFF_PASS_ANGLE_RAD)
-            self.assertEqual(command[2],RESTART_PUSH_POWER)
+            self.assertEqual(command[2],KICK_POWER_OUR_KICKOFF)
             self.assertGreater(math.cos(direction),0.)
             self.assertFalse(self.players[0].kick_can_score(direction))
 
@@ -49,14 +50,14 @@ class KickoffLink(unittest.TestCase):
         self.tick(ctx)
         # 主罚仍更近时连续追球，不能因为预定接应人就放弃最近触球机会。
         self.tick(replace(ctx,now=.2,ball=BallState(-.01,.6),game=context().game))
-        self.assertEqual(self.players[0].action,'kickoff:contest')
+        self.assertEqual(self.players[0].action,'home:clear')
         self.assertEqual(self.players[1].action,'triangle:wing')
         self.assertTrue(self.players[0].is_kicking)
         self.assertEqual(sum(p.is_kicking for p in self.players),1)
 
-    def test_receiver_setup_has_bounded_wait_and_set_still_stops_everyone(self):
+    def test_receiver_never_delays_center_kickoff_and_set_still_stops_everyone(self):
         self.tick(self.ctx)
-        self.tick(replace(self.ctx,now=KICKOFF_RECEIVER_WAIT_S+.1))
+        self.tick(replace(self.ctx,now=.1))
         self.assertTrue(self.players[0].is_kicking)
         self.tick(replace(self.ctx,now=6.,game=replace(self.ctx.game,state=GameState.SET)))
         self.assertFalse(any(p.is_kicking for p in self.players))
@@ -79,7 +80,7 @@ class KickoffLink(unittest.TestCase):
         self.assertFalse(any(c[0]=='release' for c in taker._backend.calls))
         command=next(c for c in taker._backend.calls if c[0]=='kick')
         self.assertAlmostEqual(command[1]+taker.pose.theta,KICKOFF_PASS_ANGLE_RAD)
-        self.assertEqual(command[2],RESTART_PUSH_POWER)
+        self.assertEqual(command[2],KICK_POWER_OUR_KICKOFF)
 
     def test_nearer_receiver_can_take_over_without_two_kickers(self):
         ctx=replace(self.ctx,teammates={**self.ctx.teammates,

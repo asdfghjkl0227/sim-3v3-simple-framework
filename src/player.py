@@ -113,11 +113,16 @@ class Player:
 
         # 踢球迟滞状态(跨帧)
         self._kicking: bool = False
+        self._clearance_pending = False
+        self._shot_pending = False
+        self.defensive_chasing = False
         self.rule_discs: list[Obstacle] = []
         self.rule_own_half = False
         self.rule_can_kick = False
         self.rule_shot_origin = None
+        self.rule_restart_type = None
         self.kickoff_pass_direction = None
+        self._kickoff_step = 'approach'
         self.ball_access = False
         self._activity_anchor = None
         self._activity_since = None
@@ -125,6 +130,8 @@ class Player:
         self._goal_idle_pose = self._goal_idle_since = self._goal_shuffle = None
         self._clear_aim = self._clear_origin = None
         self._clear_until = 0.0
+        self._shot_setup_origin = None
+        self._shot_setup_since = None
         self._retreating = False
         self._rescue_target = None
         self._recovering = False
@@ -212,6 +219,20 @@ class Player:
             self._walk_command.reset()
         else:
             pose = self.pose
+            if self.defensive_chasing:
+                # 追球专属通道保留原最高指令上限与规则几何，不叠加普通站位/近身/转弯限速。
+                speed = math.hypot(vx,vy)
+                if speed > MAX_LINEAR:
+                    vx,vy = vx*MAX_LINEAR/speed,vy*MAX_LINEAR/speed
+                vyaw = clamp(vyaw,-MAX_ANGULAR,MAX_ANGULAR)
+                c,s = math.cos(pose.theta),math.sin(pose.theta)
+                wx,wy = safe_velocity(self.context,pose,vx*c-vy*s,vx*s+vy*c,
+                                      self.rule_discs,self.rule_own_half,ball_access=self.ball_access)
+                vx,vy = wx*c+wy*s,-wx*s+wy*c
+                self._walk_command.record(pose,self.context.now,vx,vy,vyaw)
+                if self._backend is not None:
+                    self._backend.set_velocity(vx,vy,vyaw)
+                return
             limit = RECOVERY_WALK_LIMIT_MPS if self.context.now < self._recovery_soft_until else MAX_LINEAR
             nearby = [r for i,r in self.context.teammates.items() if i != self.id and r.pose is not None]
             nearby.extend(r for r in self.context.opponents.values() if r.pose is not None)
@@ -222,8 +243,14 @@ class Player:
             c, s = math.cos(pose.theta), math.sin(pose.theta)
             if vx or vy:
                 # 最后再检查规则几何，平滑不能把旧方向带进禁圈。
+                g = self.context.game
+                center_approach = (self.action == 'restart:approach' and self.rule_can_kick
+                                   and g.state == GameState.PLAYING and not g.stopped
+                                   and g.set_play == SetPlay.NONE and g.secondary_time > 0
+                                   and g.kicking_team == self.context.team_id)
                 wx, wy = safe_velocity(self.context, pose, vx*c-vy*s, vx*s+vy*c,
-                                       self.rule_discs, self.rule_own_half,ball_access=self.ball_access)
+                                       self.rule_discs, self.rule_own_half,ball_access=self.ball_access,
+                                       half_margin=KICKOFF_TAKER_LINE_MARGIN_M if center_approach else HALF_SAFE_MARGIN_M)
                 vx, vy = wx*c+wy*s, -wx*s+wy*c
             self._walk_command.record(pose,self.context.now,vx,vy,vyaw)
         if self._backend is None:
@@ -240,6 +267,7 @@ class Player:
                 and g.state in (GameState.READY, GameState.PLAYING))
 
     def stop(self) -> None:
+        self.defensive_chasing = False
         self.release_kick()
         self.set_velocity(0.0, 0.0, 0.0)
 
@@ -291,15 +319,16 @@ class Player:
             else:
                 self.stop()
             return
-        if self.rule_own_half and (ball.x > KICKOFF_TAKER_LINE_MARGIN_M
+        if self.rule_own_half and (ball.x > KICKOFF_BALL_LINE_MARGIN_M
                                   or pose.x > -KICKOFF_TAKER_LINE_MARGIN_M):
+            self.action = 'restart:midline_return'
             self.walk_to((min(pose.x,-HALF_SAFE_MARGIN_M),pose.y))
             return
 
         if rescue:
             target = self.clearance_target()
             kick_direction = angle_to(ball.x,ball.y,*target)
-            power = SHOT_POWER
+            power = self.strike_power(target, clearance=True)
 
         restricted = self.rule_shot_origin is not None and dist(
             ball.x, ball.y, *self.rule_shot_origin) <= RESTART_SHOT_DISTANCE_M
@@ -309,7 +338,6 @@ class Player:
                 kick_direction = safe_push_direction(self.context,self.kickoff_pass_direction)
             elif self.rule_own_half:
                 kick_direction = KICKOFF_SIDE_ANGLE_RAD
-            power = RESTART_PUSH_POWER
             if kick_direction is None:
                 self.stop()
                 return
@@ -320,6 +348,12 @@ class Player:
                 self.stop()
                 return
             kick_direction, power = kick_plan
+
+        our_restart = (g.kicking_team == self.context.team_id
+                       and (g.set_play != SetPlay.NONE or g.secondary_time > 0))
+        if restricted or our_restart:
+            # 最终方向已完成重启保护和救险修正，再判断大脚球路是否被队友挡住。
+            power = self._restart_power(kick_direction)
 
         if self._backend is None:
             _log.debug(
@@ -340,11 +374,56 @@ class Player:
         if self.ball_motion is not None:
             self.ball_motion.observe_kick_request(self.context,self.id,power_clamped,kick_direction)
         self._kicking = True
+        self._clearance_pending = self.action in ('home:clear','goal:clear','penalty:clear')
+        self._shot_pending = self.action == 'shoot'
         self._walk_command.reset()  # SDK独占底盘时不沿用先前行走速度
         self._backend.kick(direction_body, power_clamped, ball_x_body, ball_y_body)
         if self.evaluation is not None and dist(pose.x,pose.y,ball.x,ball.y) <= BALL_KICK_ENGAGE_M:
             self.evaluation.record_kick(self.context,self.id,
                 (ball.x+math.cos(kick_direction),ball.y+math.sin(kick_direction)))
+
+    def _restart_power(self, direction: float) -> float:
+        """重启第一段出球力度；跨 NORMAL 保留类型，不靠本地时间判断放行。"""
+        ctx = self.context
+        game, ball = ctx.game, ctx.ball
+        kind = self.rule_restart_type
+        if game.kicking_team == ctx.team_id:
+            if game.set_play != SetPlay.NONE or game.secondary_time > 0:
+                kind = game.set_play
+        if kind == SetPlay.GOAL_KICK:
+            ux, uy = math.cos(direction), math.sin(direction)
+            # 检查球到该方向场边的整段射线，不把球后或球路延长线外的队友算作挡线。
+            reaches = []
+            for position, component, half in ((ball.x, ux, ctx.field.length/2),
+                                               (ball.y, uy, ctx.field.width/2)):
+                if component:
+                    reaches.append(((half if component > 0 else -half)-position)/component)
+            reach = max(0.0, min(reaches))
+            for player_id, robot in ctx.teammates.items():
+                if player_id == self.id:
+                    continue
+                pose = robot.pose
+                if pose is None:
+                    return RESTART_GOAL_KICK_BLOCKED_POWER
+                dx, dy = pose.x-ball.x, pose.y-ball.y
+                ahead = dx*ux+dy*uy
+                if (0.0 < ahead <= reach and
+                        abs(-dx*uy+dy*ux) <= RESTART_TEAMMATE_LANE_HALF_WIDTH_M):
+                    return RESTART_GOAL_KICK_BLOCKED_POWER
+            return RESTART_GOAL_KICK_POWER
+        if kind == SetPlay.THROW_IN:
+            # 按本次摆球点确定半场，球开出后越过中线也不立即改变同次开球力度。
+            restart_x = self.rule_shot_origin[0] if self.rule_shot_origin is not None else ball.x
+            if restart_x < 0.0:
+                return RESTART_OUR_HALF_THROW_IN_POWER
+            if restart_x >= ctx.field.length/2-ctx.field.penalty_area_length:
+                return RESTART_OPP_BOX_THROW_IN_POWER
+            return RESTART_THROW_IN_POWER
+        if kind == SetPlay.CORNER_KICK:
+            return RESTART_CORNER_POWER
+        if kind == SetPlay.NONE:
+            return KICK_POWER_OUR_KICKOFF
+        return RESTART_PUSH_POWER
 
     def plan_kick(self) -> tuple[float, float] | None:
         """计算踢球方向和力度。
@@ -410,6 +489,8 @@ class Player:
         )
 
     def release_kick(self) -> None:
+        self._clearance_pending = False
+        self._shot_pending = False
         if self._kicking:
             self._walk_command.reset()
         self._kicking = False  # 清除踢球迟滞标志(取消方块显示)
@@ -546,6 +627,8 @@ class Player:
         self._goal_idle_pose = self._goal_idle_since = self._goal_shuffle = None
         self._clear_aim = self._clear_origin = None
         self._clear_until = 0.0
+        self._shot_setup_origin = self._shot_setup_since = None
+        self._kickoff_step = 'approach'
         self._retreating = False
         self._rescue_target = None
         self._walk_command.reset()
@@ -786,6 +869,121 @@ class Player:
         self._clear_until = self.context.now+GOAL_CLEAR_AIM_HOLD_S
         return best
 
+    def strike_power(self,target, *, clearance=False, tackle=False):
+        """解围优先统一大脚；普通侧身抢断与射门再按位置分区。"""
+        if clearance:
+            return CLEARANCE_POWER
+        ctx,pose = self.context,self.pose
+        ball = ctx.ball if ctx is not None else None
+        if ball is None or pose is None:
+            return SHOT_POWER
+        dx,dy = ball.x-pose.x,ball.y-pose.y
+        reach = math.hypot(dx,dy)
+        tx,ty = target[0]-ball.x,target[1]-ball.y
+        length = math.hypot(tx,ty)
+        forward = (dx*tx+dy*ty)/max(reach*length,1e-6)
+        if (tackle and reach <= SIDE_TACKLE_REACH_M
+                and forward < SIDE_TACKLE_FORWARD_COS):
+            return SIDE_TACKLE_POWER
+        f = ctx.field
+        in_opponent_box = (ball.x >= f.length/2-f.penalty_area_length
+                           and abs(ball.y) <= f.penalty_area_width/2)
+        return SHOT_BOX_POWER if in_opponent_box and not clearance else SHOT_POWER
+
+    def _shot_under_pressure(self):
+        """对手进入球或出脚者周围的警戒范围，就不再等待调整。"""
+        ball,pose = self.context.ball,self.pose
+        return any(r.pose is not None and min(
+            dist(r.pose.x,r.pose.y,ball.x,ball.y),
+            dist(r.pose.x,r.pose.y,pose.x,pose.y)) <= SHOT_PRESSURE_DISTANCE_M
+            for r in self.context.opponents.values())
+
+    def _prepare_unpressured_shot(self,target):
+        """无压迫的慢球才短暂绕到球后；同一球位最多调整一次。"""
+        ctx,pose = self.context,self.pose
+        ball = ctx.ball
+        point = (ball.x,ball.y)
+        if (self._shot_setup_origin is None
+                or dist(*point,*self._shot_setup_origin) >= SHOT_SETUP_RESET_M):
+            self._shot_setup_origin,self._shot_setup_since = point,None
+        speed = self.ball_motion.speed if self.ball_motion is not None else 0.0
+        if self._shot_under_pressure() or speed > SHOT_SETUP_BALL_SPEED_MPS:
+            return False
+        if dist(pose.x,pose.y,*point) > SHOT_SETUP_REACH_M:
+            return False
+        heading = angle_to(*point,*target)
+        dx,dy = pose.x-ball.x,pose.y-ball.y
+        behind = dx*math.cos(heading)+dy*math.sin(heading)
+        lateral = abs(-dx*math.sin(heading)+dy*math.cos(heading))
+        if (behind <= -SHOT_SETUP_BEHIND_M and lateral <= SHOT_SETUP_LATERAL_M
+                and abs(normalize_angle(heading-pose.theta)) <= SHOT_SETUP_HEADING_TOL_RAD):
+            return False
+        if self._shot_setup_since is None:
+            self._shot_setup_since = ctx.now
+        if ctx.now-self._shot_setup_since >= SHOT_SETUP_MAX_S:
+            return False
+        stage = legal_target(ctx,_behind_ball(*point,target,CHASE_BEHIND_M),
+                             self.rule_discs,self.rule_own_half,ball_access=True)
+        if stage is None:
+            return False
+        self.walk_to(stage,face=heading,avoid_robots=True,ball_access=True)
+        return True
+
+    def chase_defensively(self, target, power=CLEARANCE_POWER) -> None:
+        """专属追球：持续满额方向请求，近身才交接SDK，其他战术不打断。"""
+        ctx,pose = self.context,self.pose
+        ball = ctx.ball if ctx is not None else None
+        if (ball is None or pose is None or target is None or not self._motion_allowed()
+                or self.is_fallen or self._recovering or ctx.now < self._recovery_soft_until
+                or ctx.game.state != GameState.PLAYING or ctx.game.set_play != SetPlay.NONE
+                or ctx.game.secondary_time > 0):
+            self.stop()
+            return
+        if dist(pose.x,pose.y,ball.x,ball.y) <= DEFENSIVE_CHASE_KICK_REACH_M:
+            self.defensive_chasing = False
+            self.action = 'home:clear'
+            self.play_ball((ball.x,ball.y),target,power)
+            return
+        if self.is_kicking:
+            self.release_kick()  # 尚未近身，不让旧SDK追球接管速度。
+        self.defensive_chasing = True
+        self.ball_access = False
+        point = legal_target(ctx,(ball.x,ball.y),self.rule_discs,self.rule_own_half)
+        self._nav_goal = point  # 只供场上目标显示；不调用普通寻路/脱困切换。
+        if point is None:
+            self.stop()
+            return
+        dx,dy = point[0]-pose.x,point[1]-pose.y
+        length = math.hypot(dx,dy)
+        if not length:
+            self.stop()  # 场地边界限制下已经没有合法的继续前进方向。
+            return
+        wx,wy = MAX_LINEAR*dx/length,MAX_LINEAR*dy/length
+        c,s = math.cos(pose.theta),math.sin(pose.theta)
+        self.set_velocity(wx*c+wy*s,-wx*s+wy*c,
+                          self._angular(normalize_angle(math.atan2(dy,dx)-pose.theta)))
+
+    def shot_priority_ready(self) -> bool:
+        """对方半场脚下球与近身补射；只判断本帧机会，不把请求当作真实射门。"""
+        ctx,pose = self.context,self.pose
+        ball = ctx.ball if ctx is not None else None
+        return (ball is not None and pose is not None and ball.x > HOME_HALF_TRIGGER_X_M
+                and self._motion_allowed() and not self.is_fallen and not self._recovering
+                and ctx.game.state == GameState.PLAYING and ctx.game.set_play == SetPlay.NONE
+                and ctx.game.secondary_time <= 0
+                and dist(pose.x,pose.y,ball.x,ball.y) <= (
+                    SHOT_FOLLOW_REACH_M if self._shot_pending else SHOT_FOOT_REACH_M))
+
+    def clearance_followup_ready(self) -> bool:
+        """请求过解围且球仍可继续处理；不把发出一脚请求当成解围成功。"""
+        ctx,pose = self.context,self.pose
+        ball = ctx.ball if ctx is not None else None
+        return (self._clearance_pending and ball is not None and pose is not None
+                and self._motion_allowed() and not self.is_fallen and not self._recovering
+                and ctx.game.state == GameState.PLAYING and ctx.game.set_play == SetPlay.NONE
+                and ctx.game.secondary_time <= 0 and ball.x <= CLEARANCE_RELEASE_X_M
+                and dist(pose.x,pose.y,ball.x,ball.y) <= CLEARANCE_FOLLOW_REACH_M)
+
     def play_ball(self,intercept,target,power):
         ball,pose = self.context.ball,self.pose
         if ball is None or pose is None:
@@ -793,6 +991,19 @@ class Player:
             return
         d = dist(pose.x,pose.y,ball.x,ball.y)
         speed = self.ball_motion.speed if self.ball_motion is not None else 0.0
+        # 首脚无压迫时可短调；有人进入范围立即跳过，已出脚/补射绝不重做准备。
+        if (self.action in ('shoot','advance') and d <= BALL_KICK_ENGAGE_M
+                and not self.is_kicking and not self._shot_pending
+                and not goal_danger(self.context) and not self._shot_under_pressure()
+                and self._prepare_unpressured_shot(target)):
+            return
+        if self.action == 'shoot' and self.shot_priority_ready():
+            self.kick(angle_to(ball.x,ball.y,*target),power)
+            return
+        if self.action in ('home:clear','goal:clear','penalty:clear') and self.clearance_followup_ready():
+            # 即使上一任务已结束，也可直接接第二脚，不退回普通2m接近/转身流程。
+            self.kick(angle_to(ball.x,ball.y,*target),power)
+            return
         if speed>RECEIVE_SPEED_MPS and d>(KICK_EXIT_M if self.is_kicking else BALL_KICK_ENGAGE_M):
             # 远处快球先拦截；近身与已启动任务保持 SDK 连续控制。
             self.walk_to(intercept or (ball.x,ball.y),avoid_robots=True,ball_access=True)
@@ -804,7 +1015,7 @@ class Player:
             if goal_danger(self.context):
                 # 不为绕到球后站位而把目标放进球网；从场内侧接近活球。
                 approach = (max(approach[0],-self.context.field.length/2+FIELD_SAFE_MARGIN_M),approach[1])
-            else:
+            elif self.action not in ('home:clear','goal:clear','penalty:clear','press:tackle'):
                 approach = _behind_ball(*approach,target,CHASE_BEHIND_M)
             self.walk_to(approach,avoid_robots=True,ball_access=True)
 
@@ -839,6 +1050,40 @@ class Player:
                     if dist(pose.x,pose.y,*target)<=RETREAT_FACE_TRAVEL_M else None)
             self.walk_to(target,face=face,
                          avoid_ball=False,avoid_robots=True,ball_access=True)
+
+    def recovery_side_ready(self) -> bool:
+        """回防球的左右侧前方机会；沿球到己方球门方向判断，不受机体朝向影响。"""
+        ctx, pose = self.context, self.pose
+        ball = ctx.ball if ctx is not None else None
+        if (ball is None or pose is None or not self._motion_allowed() or self.is_fallen
+                or self._recovering or ctx.game.state != GameState.PLAYING
+                or ctx.game.set_play != SetPlay.NONE or ctx.game.secondary_time > 0):
+            return False
+        gx, gy = own_goal(ctx)
+        dx, dy = gx-ball.x, gy-ball.y
+        length = math.hypot(dx, dy)
+        if not length:
+            return False
+        ux, uy = dx/length, dy/length
+        rx, ry = pose.x-ball.x, pose.y-ball.y
+        continuing = self.action == 'recover:side_shot'
+        reach = RECOVER_SIDE_KEEP_REACH_M if continuing else RECOVER_SIDE_REACH_M
+        return (math.hypot(rx, ry) <= reach
+                and rx*ux+ry*uy >= -RECOVER_SIDE_GOALSIDE_MARGIN_M
+                and (continuing or abs(-rx*uy+ry*ux) >= RECOVER_SIDE_MIN_LATERAL_M))
+
+    def turn_and_clear(self, target, power=SIDE_TACKLE_POWER) -> None:
+        """侧前方直接衔接持续踢球，让同一SDK任务调整方向并出脚，不先原地转完。"""
+        ctx, pose = self.context, self.pose
+        ball = ctx.ball if ctx is not None else None
+        if (ball is None or pose is None or target is None or not self._motion_allowed()
+                or not self.rule_can_kick or self.is_fallen or self._recovering
+                or ctx.game.state != GameState.PLAYING
+                or ctx.game.set_play != SetPlay.NONE or ctx.game.secondary_time > 0):
+            self.stop()
+            return
+        direction = angle_to(ball.x, ball.y, *target)
+        self.kick(direction, power)
 
     def recover_position(self,target):
         """远距离回防转身朝路线前进，接近防区后再面向球。"""
@@ -990,7 +1235,7 @@ class Player:
         self.rule_discs = discs  # 本帧整段行走也避让，下一帧由状态机重置
         self.move_to_position(target)
 
-    def recover_inactivity(self, *, emergency=False) -> bool:
+    def recover_inactivity(self, *, emergency=False, rule_only=False) -> bool:
         """仅用本地时钟防卡住；不用于球权开放、重启或返场判断。"""
         ctx,pose = self.context,self.pose
         ball = ctx.ball if ctx is not None else None
@@ -1018,7 +1263,8 @@ class Player:
                 # 已完成真实换位即可重新参与救险，不一直退到球外 3.6 m。
                 self._retreating = False
                 self._rescue_target = None
-        stall_limit = (KICK_TASK_STALL_S if emergency and self.is_kicking
+        stall_limit = (DEFENSIVE_CHASE_RULE_STALL_S if rule_only
+                       else KICK_TASK_STALL_S if emergency and self.is_kicking
                        else ACTIVE_STALL_S if emergency else INACTIVITY_RECOVERY_S)
         if ctx.now-self._activity_since >= stall_limit:
             if not self._retreating:
@@ -1026,6 +1272,8 @@ class Player:
                           self.id,pose.x,pose.y,ball.x,ball.y)
             self._retreating = True
         if self._retreating:
+            if rule_only:
+                self.defensive_chasing = False  # 无活动规则保护时才让出本次追球。
             if emergency:
                 if self._rescue_target is None:
                     obstacles = collect_obstacles(ctx,self.id,ball=False,robots=True,goals=True)
@@ -1053,27 +1301,47 @@ class Player:
         return self._retreating
 
     def take_kickoff(self, kick_target: tuple[float, float] | None = None) -> None:
-        """我方开球/重开:未就位则绕到球后待命(避球不碰),就位后接近并踢。"""
-        ball = self.context.ball if self.context is not None else None
-        if ball is None or self.pose is None:
+        """直行到中圈中心附近，停步原地转向，然后保持踢球任务。"""
+        ctx,pose = self.context,self.pose
+        ball = ctx.ball if ctx is not None else None
+        if (ball is None or pose is None or not self._motion_allowed() or self.is_fallen
+                or self._recovering or ctx.game.state != GameState.PLAYING or not self.rule_can_kick):
             self.stop()
             return
         if kick_target is None:
-            kick_target = opponent_goal(self.context)
+            kick_target = opponent_goal(ctx)
         kick_dir = angle_to(ball.x, ball.y, *kick_target)
-        cos_k, sin_k = math.cos(kick_dir), math.sin(kick_dir)
-        rel_x, rel_y = self.pose.x - ball.x, self.pose.y - ball.y
-        behind = rel_x * cos_k + rel_y * sin_k          # <0 在球后方(己方侧)
-        lateral = abs(-rel_x * sin_k + rel_y * cos_k)
-        if behind > KICKOFF_FRONT_MARGIN or lateral > KICKOFF_LATERAL_TOL:
-            stage = (
-                ball.x - cos_k * KICKOFF_STAGE_M,
-                ball.y - sin_k * KICKOFF_STAGE_M,
-            )
+        if self.is_kicking:
+            self._kickoff_step = 'kick'
+        if self._kickoff_step == 'approach':
+            distance = math.hypot(pose.x,pose.y)
+            if distance > KICKOFF_CENTER_REACH_M:
+                self.action = 'restart:approach'
+                self._nav_goal = (0.,0.)
+                self._nav_detour = None
+                self.ball_access = False
+                self.release_kick()
+                ux,uy = -pose.x/distance,-pose.y/distance
+                speed = min(MAX_LINEAR,LINEAR_GAIN*distance)
+                if self.rule_own_half and ux > 0:
+                    # 提前限速后仍交给最终规则检查，不能因0.3m普通站位余量卡住。
+                    speed = min(speed,max(0.,(-KICKOFF_TAKER_LINE_MARGIN_M-pose.x)
+                                              /(ux*RULE_LOOKAHEAD_S)))
+                c,s = math.cos(pose.theta),math.sin(pose.theta)
+                self.set_velocity(speed*(ux*c+uy*s),speed*(-ux*s+uy*c),
+                                  self._angular(normalize_angle(math.atan2(uy,ux)-pose.theta)))
+                return
+            self._kickoff_step = 'turn'
             self.release_kick()
-            self.walk_to(stage, face=kick_dir, avoid_ball=True)
-        else:
-            self.attack(kick_target)
+            self._walk_command.reset()  # 停步后转身，不带着上一帧平移速度绕球。
+        if self._kickoff_step == 'turn':
+            self.action = 'restart:turn'
+            if abs(normalize_angle(kick_dir-pose.theta)) > KICKOFF_TURN_TOL_RAD:
+                self.face_to(kick_dir)
+                return
+            self._kickoff_step = 'kick'
+        self.action = 'restart:push'
+        self.kick(kick_dir,KICK_POWER_OUR_KICKOFF)
 
     def move_to_position(self, target: tuple[float, float] | None) -> None:
         """走到站位点(支援/防守/避让),面向球,避球+避机器人。"""

@@ -28,12 +28,12 @@ class WalkCommand:
             elapsed = dt
         elapsed = max(0.0, min(WALK_COMMAND_MAX_DT_S, elapsed))
         yaw = max(-MAX_ANGULAR, min(MAX_ANGULAR, yaw))
-        if vx or vy:
+        if vx or vy or any(self.world):
             yaw = max(-WALK_TURN_LIMIT_RADPS, min(WALK_TURN_LIMIT_RADPS, yaw))
-        envelope = math.hypot(vx/(MAX_LINEAR if vx >= 0 else WALK_BACK_LIMIT_MPS),
-                              vy/WALK_SIDE_LIMIT_MPS)
-        scale = max(1.0, envelope, math.hypot(vx, vy)/speed_limit)
-        scale *= 1.0+WALK_TURN_SLOWDOWN*abs(yaw)
+        # 转弯收紧速度包络，而非把包络内的低速指令再打一次折。
+        # 转向尚未消退时继续使用较紧的包络，避免提前加速。
+        turn = 1.0+WALK_TURN_SLOWDOWN*max(abs(yaw), abs(self.yaw))
+        scale = max(1.0, self._utilization(vx, vy, speed_limit)*turn)
         vx, vy = vx/scale, vy/scale
         c, s = math.cos(pose.theta), math.sin(pose.theta)
         world = (vx*c-vy*s, vx*s+vy*c)
@@ -45,9 +45,20 @@ class WalkCommand:
                           min(WALK_YAW_ACCEL_RADPS2*elapsed, yaw-self.yaw))
         # 变向期间旧方向的速度也必须满足当前机体方向的速度包络。
         vx, vy = wx*c+wy*s, -wx*s+wy*c
-        scale = max(1.0, math.hypot(vx/(MAX_LINEAR if vx >= 0 else WALK_BACK_LIMIT_MPS),
-                                  vy/WALK_SIDE_LIMIT_MPS), math.hypot(vx, vy)/speed_limit)
-        return vx/scale, vy/scale, yaw
+        scale = max(1.0, self._utilization(vx, vy, speed_limit))
+        vx, vy = vx/scale, vy/scale
+        utilization = self._utilization(vx, vy, speed_limit)
+        if utilization and WALK_TURN_SLOWDOWN > 0.0:
+            # 高速突转时先按加速度限制减速，再开放转向；不靠瞬间截断平移来保安全。
+            yaw_limit = max(0.0, (1.0/utilization-1.0)/WALK_TURN_SLOWDOWN)
+            yaw = max(-yaw_limit, min(yaw_limit, yaw))
+        return vx, vy, yaw
+
+    @staticmethod
+    def _utilization(vx, vy, speed_limit):
+        envelope = math.hypot(vx/(MAX_LINEAR if vx >= 0 else WALK_BACK_LIMIT_MPS),
+                              vy/WALK_SIDE_LIMIT_MPS)
+        return max(envelope, math.hypot(vx, vy)/speed_limit)
 
     def record(self, pose, now, vx, vy, yaw):
         c, s = math.cos(pose.theta), math.sin(pose.theta)

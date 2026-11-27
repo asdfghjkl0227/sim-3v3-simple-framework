@@ -112,14 +112,14 @@ class ComplianceTests(unittest.TestCase):
     def test_kickoff_taker_can_finish_approach_inside_midline_margin(self):
         p=self.players[0]
         ctx=context(kicking_team=1,secondary_time=10)
-        ctx.teammates[1]=RobotState(1,Pose2D(-0.2,-0.2,0.))
+        ctx.teammates[1]=RobotState(1,Pose2D(-0.2,-0.2,KICKOFF_PASS_ANGLE_RAD))
         ctx.teammates[2]=RobotState(2,Pose2D(KICKOFF_RECEIVER_X_M,KICKOFF_RECEIVER_Y_M,0.))
         self.tick(ctx)
         self.assertEqual(self.store.kickoff_taker,1)
         self.assertTrue(any(c[0]=='kick' for c in p._backend.calls))
         # 仍在本方半场，但已超过主罚余量时先退回，不能继续SDK踢球。
         p._backend.calls=[]
-        p.context=replace(ctx,teammates={1:RobotState(1,Pose2D(-0.05,-0.2,0.))})
+        p.context=replace(ctx,teammates={1:RobotState(1,Pose2D(-KICKOFF_TAKER_LINE_MARGIN_M/2,-0.2,0.))})
         p.kick(0.,5.)
         self.assertFalse(any(c[0]=='kick' for c in p._backend.calls))
         self.assertTrue(any(c[0]=='velocity' and c[1]<0 for c in p._backend.calls))
@@ -150,7 +150,11 @@ class ComplianceTests(unittest.TestCase):
             p=self.players[0];p.context=context();p.rule_can_kick=True;p.rule_discs=[]
             p.rule_own_half=False;p._backend.calls=[];p.kick(0.,9.)
             kick=[c for c in p._backend.calls if c[0]=='kick'][-1]
-            self.assertEqual(kick[2],RESTART_PUSH_POWER)
+            expected = {SetPlay.NONE:KICK_POWER_OUR_KICKOFF,
+                        SetPlay.GOAL_KICK:RESTART_GOAL_KICK_POWER,
+                        SetPlay.THROW_IN:RESTART_THROW_IN_POWER,
+                        SetPlay.CORNER_KICK:RESTART_CORNER_POWER}.get(kind,RESTART_PUSH_POWER)
+            self.assertEqual(kick[2],expected)
             self.assertFalse(p.kick_can_score(kick[1]+p.pose.theta))
     def test_shot_allowed_only_beyond_margin(self):
         p=self.players[0];p.context=replace(context(),ball=BallState(1.,0.))
@@ -309,7 +313,7 @@ class ComplianceTests(unittest.TestCase):
         self.assertFalse(p.is_kicking)
         self.assertIsNotNone(p._rescue_target)
         self.assertLess(math.dist((p.pose.x,p.pose.y),p._rescue_target),1.)
-        self.assertTrue(any(other.action=='goal:clear' for other in self.players[1:]))
+        self.assertTrue(any(other.action=='defend:chase' for other in self.players[1:]))
         target=p._rescue_target
         positions={**positions,1:RobotState(1,Pose2D(*target))}
         self.tick(replace(ctx,now=INACTIVITY_RECOVERY_S+.8,teammates=positions))
@@ -363,7 +367,7 @@ class ComplianceTests(unittest.TestCase):
         self.tick(replace(context(),now=.1))
         self.assertEqual(self.store.shot_origin,(0.,0.))
         for c in self.kicks():
-            self.assertEqual(c[2],RESTART_PUSH_POWER)
+            self.assertEqual(c[2],RESTART_THROW_IN_POWER)
 
 
 class GeometryTests(unittest.TestCase):
