@@ -1,5 +1,7 @@
 # 稳定基线代码导览与新对话接手说明
 
+> 2026-11-28 近身压迫响应：以用户回退的11.27.0为基线，2.5m压迫范围内且距球1m内先进入出脚分派，避免旧脱困排除；我方受压迫追球1m交接，其他仍0.9m。球无进展SDK首次刷新由4秒等待提前到2秒（绕球不清零），同帧补请求，4秒换位/8秒规则保护保留；请求不重置真实活动计时。269项容器内测试通过，核心流程已实测约2.02秒重试；最终补充测试/构建通过，未另开比赛；实际摆腿/触球反应尚未证明减半。见 [大脚响应记录](docs/contact-reaction.md)。
+
 > 2026-11-27 按压迫切换射门：对手距球或出脚球员不超过2.5m时立即请求射门；无人逼抢且慢球时，首脚最多调整0.45秒，站到球后并将朝向对准门内既定目标（15°容差）。有人进入当帧结束调整；已开始的SDK任务/连续补射不重新准备。防守追球与解围保持原流程。259项隔离测试通过，真实出脚效果未仿真验证。见 [射门记录](docs/shot-priority.md)。
 
 > 2026-11-27 防守专属追球更新：正常比赛我方半场远球锁定一名defend:chase球员。追赶绕过普通近身、侧退、转弯、加速度整形及站位/绕行/普通脱困，保留原最高指令上限2.0和规则几何；不在2m处提前启动SDK，0.9m内再接大脚。其余人守门/封线，旧传球与其他人的旧解围事件不抢占追球。受罚/倒地/失去状态可换人；无活动规则留8秒余量触发换位。252项隔离测试通过，实速和稳定性未仿真验证。见 [防守专属追球](docs/defensive-chase.md)。
@@ -43,7 +45,7 @@
 
 ### 0.2 本次版本范围
 
-最初基线覆盖 23 个源码文件、15 个测试文件、158 个测试方法、292 个参数赋值。2026-11-27 当前清单已更新为 23 个源码文件、24 个测试文件、259 个测试方法、330 个参数定义；当前指纹和索引见附录。
+最初基线覆盖 23 个源码文件、15 个测试文件、158 个测试方法、292 个参数赋值。2026-11-27 当前清单已更新为 23 个源码文件、25 个测试文件、269 个测试方法、332 个参数定义；当前指纹和索引见附录。
 
 记录时 Git HEAD 为 `5651a383f0ef2209b430a9b8c1a58a44e0277de4`，提交说明 `11.21.0`。开始整理前，Git 仅报告 `.booster-studio/project.json` 有本地改动，`src/` 和 `tests/` 未显示改动。本次保留原有 Studio 改动。
 
@@ -428,7 +430,7 @@ flowchart TD
 | `_plan_heading()` | 从目标方向向两侧扫描，奇偶号选择先试侧，优先够空且偏角小的方向 |
 | `_heading_clearance()` | 只计前方射线障碍，避免身后障碍把所有候选都判堵 |
 | `_behind_ball()` | 计算球相对目标方向后方的站位 |
-| `recover_inactivity()` | 球附近长期无进展时临时换位；活球普通移动阈值 1.6 秒、踢球任务 4 秒；球真正移动也刷新计时 |
+| `recover_inactivity()` | 普通移动1.6秒、踢球任务4秒换位；压迫近身先保出脚窗口，2秒无进展单次刷新，同帧补踢；真实活动计时不因请求重置 |
 | `wait_away()` | 添加以球为中心 3.6 m 的等待禁圈，投影目标后整段走位也避让 |
 
 `recover_inactivity(emergency=True)` 选择短距离主动换位，允许其他队友接手；非主动模式才使用远离球的等待点。不是每种卡住都直接退到 3.6 m 外。
@@ -680,7 +682,7 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 
 ## 11. `tests/`：每个测试文件做什么
 
-当前 24 个文件使用标准 `unittest`。`test_compliance.py` 提供共享假后端 `Backend`、默认 `context()` 和入口导入替身；不实例化平台 Agent，不启动 ROS 或真实 SDK。其他测试复用这些夹具，构造人工位置和裁判状态，再检查动作和命令。2026-11-27 行走控制更新后 189 项通过，本轮增加 11 项重启力度测试后 200 项通过，半场边线球调整后 202 项通过，本轮新增 9 项回防侧前方测试后 211 项通过，前次修正后 216 项通过，大脚优先和接应让路更新后 224 项通过，连续解围后 230 项通过，射门优先后238项通过，撤销身体对抗后238项通过，侧前方直接衔接后239项通过，专属追球后252项通过，本轮按压迫射门后259项通过；以下表与附录 D 按当前源码刷新。
+当前 25 个文件使用标准 `unittest`。`test_compliance.py` 提供共享假后端 `Backend`、默认 `context()` 和入口导入替身；不实例化平台 Agent，不启动 ROS 或真实 SDK。其他测试复用这些夹具，构造人工位置和裁判状态，再检查动作和命令。2026-11-27 行走控制更新后 189 项通过，本轮增加 11 项重启力度测试后 200 项通过，半场边线球调整后 202 项通过，本轮新增 9 项回防侧前方测试后 211 项通过，前次修正后 216 项通过，大脚优先和接应让路更新后 224 项通过，连续解围后 230 项通过，射门优先后238项通过，撤销身体对抗后238项通过，侧前方直接衔接后239项通过，专属追球后252项通过，按压迫射门后259项通过，近身响应后266项通过；以下表与附录 D 按当前源码刷新。
 
 | 文件 | `test_*` 数 | 重点覆盖 |
 | --- | ---: | --- |
@@ -708,7 +710,8 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `test_clearance_followup.py` | 6 | 近球连续请求、任务结束后的2～2.5m二次机会、门将被挡回、中线短回弹、远球/停止解除、队友接管独占权 |
 | `test_shot_priority.py` | 15 | 有压迫直接射门、无人时短调站位及朝向、压迫进入当帧中止、范围含球和球员、准备截止、快球不等、SDK/补射连续、传球锁定、选人稳定、官方闸门与有界脱困 |
 | `test_defensive_chase.py` | 13 | 近身/转弯/侧退不降追球指令、普通行走不变、锁人/职责分配、只保留规则脱困、0.9m接SDK、任务衔接、状态重选与边界保护 |
-| **合计** | **259** | 2026-11-27 隔离测试通过；不代表物理稳定性 |
+| `test_contact_reaction.py` | 10 | 旧脱困不抢占出脚、2秒单次刷新/同帧补踢、绕球不清零、球进展重置、SDK绕行补踢连续、有界无活动、无人不刷新、未知对手、规则与起身、大脚力度 |
+| **合计** | **269** | 2026-11-28 容器内隔离测试通过；不代表实际摆腿反应已减半 |
 
 附录 D 给出全部测试方法名和源码行号。测试名称不等于当前分派描述；某些测试直接调用辅助方法，某些旧名称仍保留旧语义，判断覆盖时要看断言。
 
@@ -791,8 +794,8 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 
 2026-11-27 按当前原始字节刷新，含防守专属追球、事件分配及按压迫切换射门。
 
-- 源码：23 个 Python 文件；聚合 SHA-256：`8ebe50279666ea0748a236f7011a6baf39bbe039e718ebcc6e701dfd07a16618`。
-- 源码加测试：47 个 Python 文件；聚合 SHA-256：`a950b6a407f1d4f07ba90ba28d0867cfa771f18ba090bb24c7d1742789caa95d`。
+- 源码：23 个 Python 文件；聚合 SHA-256：`70a512996bc7b4ea331644727e9b82a11d4917cd2a9dfd72adf748dc63bbd8f9`。
+- 源码加测试：48 个 Python 文件；聚合 SHA-256：`7d93cae63c12eae2e6f993fe00ca8b2b43c74029d70e8841c58141b100e41018`。
 - 算法：按项目相对 POSIX 路径排序，依次加入路径 UTF-8、零字节、文件原始字节、零字节，再取 SHA-256。
 - 文档不计入聚合；配置单列。
 
@@ -810,10 +813,10 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `src/framework/ros_source.py` | 271 | `9643b75854de6795e348210c201cb30406b18cf84cc785e56b7504f400b1c50c` |
 | `src/framework/runtime.py` | 292 | `85e58b8907f583a8c05b3be05d890bcaafb2c1305fbc8802e1d29f20bed4d338` |
 | `src/framework/types.py` | 246 | `07ebab5eb0bd652f5cd34f4495ab4a8d70927e737fe6004f72f2829c8d293613` |
-| `src/main.py` | 788 | `f013889bef9bd0c4f185c7ce886fd858f134b2fedfaefa8e85dffb3ad9e1afcf` |
-| `src/param.py` | 434 | `bf402695b705fc0325cb868227a0d9cc6968a0ecb26c7bfb7c593d223646ed0f` |
-| `src/player.py` | 1362 | `7e41bc073167a3128b24a49b21d785bf3811baa90d14537ac7d79559ef9434a6` |
-| `src/tactics.py` | 801 | `f77b40078b2c6def121dda2fd4c46f57ba8b2f02a04d57986a043d43d895c51b` |
+| `src/main.py` | 792 | `5d02ca2c245e352fc13134acccd97ba3ea69f2b2fac540e7571cc8231f107525` |
+| `src/param.py` | 436 | `6349476a99dde36919c99d3ca828c946850cca2cc5f9129c1b8dd7365be1f378` |
+| `src/player.py` | 1426 | `5db445e03dc22c258e095216438e4c2183a2f8e55e67605ff26e2c75da30eb93` |
+| `src/tactics.py` | 802 | `d57a53d393d926d2d192a81658ef68a40064d57029a8b7e0485e36a3318dc5c5` |
 | `src/utils/__init__.py` | 41 | `854ee6bdc01ed54f02c1b476dc928e272acc2acb3cda404f1d53069b6b6e6ac2` |
 | `src/utils/ball_motion.py` | 190 | `12a71c4b78f6d047414a02d38657c98d2e1184fa82e7e29c54c7a3e95cb4e599` |
 | `src/utils/geom.py` | 68 | `582ebb4f8d83d9f7df5daa8381e6014e253b3c37ff77b25e87e96385b7cca98a` |
@@ -823,28 +826,29 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `src/utils/rules.py` | 168 | `a0aaa99c34f34cb439a65f4878931ea218b2573baf93bcb590bacc5bda10f5a7` |
 | `tests/test_action_refinements.py` | 210 | `9ebc2b9486620e854b32ac0964b579527bb23e438399b3247ab8878588caba11` |
 | `tests/test_active_goalkeeping.py` | 110 | `01fbb277efff8327d8d1fdfe2f08a5a02904809749825758a86b2a90783721e1` |
-| `tests/test_aggressive_roles.py` | 217 | `3e651f89f76441b4c5feae73d3f5c113bb3d022322959d33155ed7e736bba7b6` |
-| `tests/test_center_kickoff.py` | 167 | `a4fbb1b2a168b52743157614b2b7ad9e944a9760498981663b5faaf0bf663007` |
-| `tests/test_clearance_followup.py` | 90 | `362bedbeb11de43bb0288dcfc63d73e67f91f1b5515ca9ead3f5fa04f09167ec` |
+| `tests/test_aggressive_roles.py` | 217 | `81ed28e0a9c4865964c0564ba9b33257966f01517e3a588c16410401af4a971d` |
+| `tests/test_center_kickoff.py` | 167 | `24b57c29fe351063a83240d53b65449ef3dc4b7b9971851b2993de50dff32b10` |
+| `tests/test_clearance_followup.py` | 90 | `9ba6e9c549011d88bf986a409a7086cb1ee79450b8bc9b6893f3e9e59b46e654` |
 | `tests/test_clearance_lanes.py` | 48 | `470a85e03180ba99a66960eb44e326c38b66913b70c6f62e0be38641a4d18529` |
 | `tests/test_compliance.py` | 436 | `79291c5328c75314f6e0aa28fcdbab073da4a3e54e9f7a64e5559ac36afb68ff` |
 | `tests/test_contest_continuity.py` | 77 | `5b3cefb6b9f2e761b78761e2fab25837273fd0766ae42a83a7495b91af336b09` |
-| `tests/test_defensive_chase.py` | 147 | `49a24c7b78fa0199d414f3db590fa08f5a4eafcac1299df15e306b253ccd5b78` |
+| `tests/test_defensive_chase.py` | 147 | `c00f34ec3611552b2d09281fbb5e6e479d8cc251e51b210b6548d920983f3880` |
 | `tests/test_defensive_cover.py` | 53 | `d3a74e61c2d391dbcd90f92f8bae557b55de2e5d683288f1aac5a399928486fe` |
-| `tests/test_entry_corner_pressure.py` | 188 | `c75f05756b4f62fafaaf812b5fb208bf9d77d1cb1badba9c77ac0bf0f0e19c97` |
+| `tests/test_entry_corner_pressure.py` | 188 | `ef931e23caaf3a60ee2cd22e6381da602f921a51a9408a217f8daf81b8972b36` |
 | `tests/test_home_half_defense.py` | 130 | `8bd6ed24f343d87c51a19d6a82a93da02fec8424d13f0c3f70f03764ced7aff4` |
-| `tests/test_kickoff_link.py` | 97 | `450c4ac3bef9ffd7aa6712cd06d9c9eab9a29342d4ac86a1b5a71fb675a3cc60` |
+| `tests/test_kickoff_link.py` | 97 | `5f42c6e97cb11f4aabade9e7f84d8c7d8093db5f83bce2113ac5fff3379e465b` |
 | `tests/test_loose_ball.py` | 102 | `c50a4d8fd62f15534259e44b1ccb187757bf718f29a280ab43c3c637ddbe900a` |
 | `tests/test_possession_prediction.py` | 48 | `180b82536bb1fef46626252104d628044020540654049555aedf88106fc93265` |
 | `tests/test_recovery_side_shot.py` | 164 | `fb1f7da78e3ab9327ccfe6ea4db84abce9f7a1e95eafa80ab12072e162b0b621` |
-| `tests/test_restart_power.py` | 180 | `b7ce953f87931404bad9563e849063366be32d67d38448f9d5d36e07324bcba2` |
-| `tests/test_restart_receiver_lane.py` | 74 | `50b1ab1e3291f38117ba60df65af6d463cbeccb350fe3d44b0766202f8329897` |
+| `tests/test_restart_power.py` | 180 | `73a11ac764275d2dd96c8f7e6404803ba9d4ccbd02e0ff0f5d8d74f37fe175d3` |
+| `tests/test_restart_receiver_lane.py` | 74 | `c3ddc4553774ff6c45c6395bc49f051b0ade047525692eddb7111bdcebaba8fa` |
 | `tests/test_restart_screen.py` | 91 | `0595b2951e96173f37f1a4cd33b435ef751d1a3cd665bf36fff80ac0cacdf1db` |
 | `tests/test_shot_and_goal_watch.py` | 63 | `b140dac194f65a346313b8efc3613c33d902df6e71d8aab98faf1f9ab4d208e6` |
-| `tests/test_shot_priority.py` | 181 | `2d6ddf94b43646cb92d37a17739e69ef27a6359b6a816d80fb92082fbcc661e9` |
+| `tests/test_contact_reaction.py` | 121 | `8ceead544145e1632919e9f821b78676f928f3a02f286002f788d393012b8f0c` |
+| `tests/test_shot_priority.py` | 181 | `c3753be52828a0c2a275cde7b7060e0395c510c76349ea83ee3ddc290092680e` |
 | `tests/test_tactics.py` | 314 | `eaeffd3b4c3752bd502e7e1dada84754fa3b62f9c9ea796f27742b2988794fd0` |
 | `tests/test_transitions.py` | 156 | `5f9ca46c6d05aef01d80f0faefe500f123fc889cdaeee70102a21eb296645541` |
-| `tests/test_walk_speed.py` | 111 | `fda06bf444b4251f82fa321221874778aab6bb5b54e208505ad8bcf2db49cfd8` |
+| `tests/test_walk_speed.py` | 111 | `62f80dc316e828861f4396f264b2019cecc5c289af035034dcc3870dee2a7e0c` |
 | `agent.toml` | 11 | `2c80818f9343983451c4abb31d6b629fbfa73d619150f61bc8e49493d7c2e6f7` |
 | `build.toml` | 13 | `23425d0e415cc1684e0c1f1b2616450c8912a2a85449e30857b783eb9b06a3d6` |
 | `.booster-studio/project.json` | 1 | `748aa3b3b61eb159b977ea3bed2765c843522d8f47a0be8692fc8b520ab21e7a` |
@@ -1166,25 +1170,27 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `SIDE_TACKLE_REACH_M`（413） | `0.9` | — | `player.py` |
 | `SIDE_TACKLE_FORWARD_COS`（414） | `0.5` | — | `player.py` |
 | `SHOT_PRESSURE_DISTANCE_M`（415） | `2.5` | 对手距球或机器人不超过此值，立即请求出脚。 | `player.py` |
-| `SHOT_SETUP_MAX_S`（416） | `0.45` | 无压迫时仅允许一次短调整，不能无限等站位。 | `player.py` |
-| `SHOT_SETUP_RESET_M`（417） | `0.8` | — | `player.py` |
-| `SHOT_SETUP_REACH_M`（418） | `1.3` | — | `player.py` |
-| `SHOT_SETUP_LATERAL_M`（419） | `0.3` | — | `player.py` |
-| `SHOT_SETUP_BEHIND_M`（420） | `0.1` | — | `player.py` |
-| `SHOT_SETUP_BALL_SPEED_MPS`（421） | `0.35` | — | `player.py` |
-| `SHOT_SETUP_HEADING_TOL_RAD`（422） | `math.radians(15)` | 无压迫调整时同时对准出球方向。 | `player.py` |
-| `ATTACK_SUPPORT_BALL_GAP_M`（423） | `1.15` | — | `tactics.py` |
-| `ATTACK_SUPPORT_HANDLER_GAP_M`（424） | `0.85` | — | `tactics.py` |
-| `ATTACK_SHOT_LANE_RADIUS_M`（425） | `0.65` | — | `tactics.py` |
-| `ATTACK_SHOT_LANE_STEP_M`（426） | `0.8` | — | `main.py`, `tactics.py` |
-| `DEFENSE_SCREEN_DISTANCE_M`（427） | `1.8` | 第二名前场人封球到己方门的线路。 | `tactics.py` |
-| `DEFENSE_SCREEN_KEEPER_GAP_M`（428） | `1.2` | — | `tactics.py` |
-| `DEFENSE_SCREEN_Y_LIMIT_M`（429） | `1.6` | — | `tactics.py` |
-| `RESTART_RECEIVER_ADVANCE_M`（430） | `2.5` | — | `main.py` |
-| `RESTART_RECEIVER_WIDTH_M`（431） | `2.0` | — | `main.py` |
-| `OUR_HALF_THROW_RECEIVER_DISTANCE_SCALE`（432） | `1.6` | 我方半场边线球：接应点距主罚球员增加60%，仍钳制在场内。 | `main.py` |
-| `RESTART_RECEIVER_LANE_GAP_M`（433） | `0.95` | 接应者让出实际出球及主罚接近通道，宽于门球挡线检测。 | `main.py` |
-| `RESTART_RECEIVER_YIELD_STEP_M`（434） | `1.2` | 已挡在通道上时先向侧面就近让开。 | `main.py` |
+| `URGENT_STRIKE_REACH_M`（416） | `1.0` | 压迫近身响应，见大脚响应记录 | `player.py` |
+| `URGENT_STRIKE_RETRY_S`（417） | `2.0` | 压迫近身响应，见大脚响应记录 | `player.py` |
+| `SHOT_SETUP_MAX_S`（418） | `0.45` | 无压迫时仅允许一次短调整，不能无限等站位。 | `player.py` |
+| `SHOT_SETUP_RESET_M`（419） | `0.8` | — | `player.py` |
+| `SHOT_SETUP_REACH_M`（420） | `1.3` | — | `player.py` |
+| `SHOT_SETUP_LATERAL_M`（421） | `0.3` | — | `player.py` |
+| `SHOT_SETUP_BEHIND_M`（422） | `0.1` | — | `player.py` |
+| `SHOT_SETUP_BALL_SPEED_MPS`（423） | `0.35` | — | `player.py` |
+| `SHOT_SETUP_HEADING_TOL_RAD`（424） | `math.radians(15)` | 无压迫调整时同时对准出球方向。 | `player.py` |
+| `ATTACK_SUPPORT_BALL_GAP_M`（425） | `1.15` | — | `tactics.py` |
+| `ATTACK_SUPPORT_HANDLER_GAP_M`（426） | `0.85` | — | `tactics.py` |
+| `ATTACK_SHOT_LANE_RADIUS_M`（427） | `0.65` | — | `tactics.py` |
+| `ATTACK_SHOT_LANE_STEP_M`（428） | `0.8` | — | `main.py`, `tactics.py` |
+| `DEFENSE_SCREEN_DISTANCE_M`（429） | `1.8` | 第二名前场人封球到己方门的线路。 | `tactics.py` |
+| `DEFENSE_SCREEN_KEEPER_GAP_M`（430） | `1.2` | — | `tactics.py` |
+| `DEFENSE_SCREEN_Y_LIMIT_M`（431） | `1.6` | — | `tactics.py` |
+| `RESTART_RECEIVER_ADVANCE_M`（432） | `2.5` | — | `main.py` |
+| `RESTART_RECEIVER_WIDTH_M`（433） | `2.0` | — | `main.py` |
+| `OUR_HALF_THROW_RECEIVER_DISTANCE_SCALE`（434） | `1.6` | 我方半场边线球：接应点距主罚球员增加60%，仍钳制在场内。 | `main.py` |
+| `RESTART_RECEIVER_LANE_GAP_M`（435） | `0.95` | 接应者让出实际出球及主罚接近通道，宽于门球挡线检测。 | `main.py` |
+| `RESTART_RECEIVER_YIELD_STEP_M`（436） | `1.2` | 已挡在通道上时先向侧面就近让开。 | `main.py` |
 
 ## 附录 C. 全部源码类与函数定位
 
@@ -1389,27 +1395,27 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `SoccerSimAgent` | 118 | 类 |
 | `SoccerSimAgent.init_store` | 123 | 方法 |
 | `SoccerSimAgent.play` | 148 | 方法 |
-| `_clear_normal_sticky` | 294 | 函数 |
-| `_update_restart` | 298 | 函数 |
-| `_configure_rules` | 330 | 函数 |
-| `_player_dist_to_ball` | 364 | 函数 |
-| `_fallen_time_cost` | 374 | 函数 |
-| `_select_closest_attacker` | 378 | 函数 |
-| `_act_normal` | 398 | 函数 |
-| `_restart_receive_target` | 460 | 函数 |
-| `_act_our_kickoff` | 501 | 函数 |
-| `_act_our_restart` | 531 | 函数 |
-| `_act_opp_kickoff` | 568 | 函数 |
-| `_act_our_set_play` | 572 | 函数 |
-| `_restart_taker` | 582 | 函数 |
-| `_act_our_corner` | 598 | 函数 |
+| `_clear_normal_sticky` | 298 | 函数 |
+| `_update_restart` | 302 | 函数 |
+| `_configure_rules` | 334 | 函数 |
+| `_player_dist_to_ball` | 368 | 函数 |
+| `_fallen_time_cost` | 378 | 函数 |
+| `_select_closest_attacker` | 382 | 函数 |
+| `_act_normal` | 402 | 函数 |
+| `_restart_receive_target` | 464 | 函数 |
+| `_act_our_kickoff` | 505 | 函数 |
+| `_act_our_restart` | 535 | 函数 |
+| `_act_opp_kickoff` | 572 | 函数 |
+| `_act_our_set_play` | 576 | 函数 |
+| `_restart_taker` | 586 | 函数 |
+| `_act_our_corner` | 602 | 函数 |
 | `_act_our_corner.projection` | 608 | 函数 |
 | `_act_our_corner.off_lane` | 611 | 函数 |
-| `_act_opp_set_play` | 651 | 函数 |
-| `_wait_restart` | 655 | 函数 |
-| `_act_ready` | 692 | 函数 |
-| `_draw_teammate_marker` | 734 | 函数 |
-| `_analyze_and_draw` | 755 | 函数 |
+| `_act_opp_set_play` | 655 | 函数 |
+| `_wait_restart` | 659 | 函数 |
+| `_act_ready` | 696 | 函数 |
+| `_draw_teammate_marker` | 738 | 函数 |
+| `_analyze_and_draw` | 759 | 函数 |
 
 ### `src/param.py`
 
@@ -1425,56 +1431,57 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `_behind_ball` | 72 | 函数 |
 | `Player` | 88 | 类 |
 | `Player.__init__` | 92 | 方法 |
-| `Player.is_kicking` | 171 | 方法 |
-| `Player.pose` | 176 | 方法 |
-| `Player.mode` | 184 | 方法 |
-| `Player.is_fallen` | 190 | 方法 |
-| `Player.fall_down_state` | 194 | 方法 |
-| `Player.penalty` | 200 | 方法 |
-| `Player.is_penalized` | 208 | 方法 |
-| `Player.set_velocity` | 215 | 方法 |
-| `Player._motion_allowed` | 264 | 方法 |
-| `Player.stop` | 269 | 方法 |
-| `Player.kick` | 278 | 方法 |
-| `Player._restart_power` | 385 | 方法 |
-| `Player.plan_kick` | 428 | 方法 |
-| `Player._goal_target_for_direction` | 450 | 方法 |
-| `Player._in_backfield` | 466 | 方法 |
-| `Player._draw_kick_target` | 476 | 方法 |
-| `Player.release_kick` | 491 | 方法 |
-| `Player.kick_can_score` | 502 | 方法 |
-| `Player.request_mode` | 532 | 方法 |
-| `Player.get_up` | 546 | 方法 |
-| `Player.ensure_ready` | 559 | 方法 |
-| `Player.face_to` | 613 | 方法 |
-| `Player.reset_navigation` | 621 | 方法 |
-| `Player._navigation_target` | 636 | 方法 |
-| `Player.walk_to` | 670 | 方法 |
-| `Player._path_waypoint` | 800 | 方法 |
-| `Player._plan_heading` | 811 | 方法 |
-| `Player.clearance_target` | 843 | 方法 |
+| `Player.is_kicking` | 174 | 方法 |
+| `Player.pose` | 179 | 方法 |
+| `Player.mode` | 187 | 方法 |
+| `Player.is_fallen` | 193 | 方法 |
+| `Player.fall_down_state` | 197 | 方法 |
+| `Player.penalty` | 203 | 方法 |
+| `Player.is_penalized` | 211 | 方法 |
+| `Player.set_velocity` | 218 | 方法 |
+| `Player._motion_allowed` | 267 | 方法 |
+| `Player.stop` | 272 | 方法 |
+| `Player.kick` | 281 | 方法 |
+| `Player._restart_power` | 393 | 方法 |
+| `Player.plan_kick` | 436 | 方法 |
+| `Player._goal_target_for_direction` | 458 | 方法 |
+| `Player._in_backfield` | 474 | 方法 |
+| `Player._draw_kick_target` | 484 | 方法 |
+| `Player.release_kick` | 499 | 方法 |
+| `Player.kick_can_score` | 510 | 方法 |
+| `Player.request_mode` | 540 | 方法 |
+| `Player.get_up` | 554 | 方法 |
+| `Player.ensure_ready` | 567 | 方法 |
+| `Player.face_to` | 621 | 方法 |
+| `Player.reset_navigation` | 629 | 方法 |
+| `Player._navigation_target` | 644 | 方法 |
+| `Player.walk_to` | 678 | 方法 |
+| `Player._path_waypoint` | 808 | 方法 |
+| `Player._plan_heading` | 819 | 方法 |
+| `Player.clearance_target` | 851 | 方法 |
 | `Player.clearance_target.clearance` | 851 | 函数 |
-| `Player.strike_power` | 872 | 方法 |
-| `Player._shot_under_pressure` | 893 | 方法 |
-| `Player._prepare_unpressured_shot` | 901 | 方法 |
-| `Player.chase_defensively` | 932 | 方法 |
-| `Player.shot_priority_ready` | 966 | 方法 |
-| `Player.clearance_followup_ready` | 977 | 方法 |
-| `Player.play_ball` | 987 | 方法 |
-| `Player.defend_goal` | 1022 | 方法 |
-| `Player.recovery_side_ready` | 1054 | 方法 |
-| `Player.turn_and_clear` | 1075 | 方法 |
-| `Player.recover_position` | 1088 | 方法 |
-| `Player.receive_ball` | 1106 | 方法 |
-| `Player.block_path_projection` | 1118 | 方法 |
-| `Player.attack` | 1144 | 方法 |
-| `Player.guard` | 1169 | 方法 |
-| `Player.support` | 1197 | 方法 |
-| `Player.wait_away` | 1227 | 方法 |
-| `Player.recover_inactivity` | 1238 | 方法 |
-| `Player.take_kickoff` | 1303 | 方法 |
-| `Player.move_to_position` | 1346 | 方法 |
-| `Player._angular` | 1361 | 方法 |
+| `Player.strike_power` | 880 | 方法 |
+| `Player._shot_under_pressure` | 903 | 方法 |
+| `Player.urgent_strike_ready` | 911 | 方法 |
+| `Player._prepare_unpressured_shot` | 926 | 方法 |
+| `Player.chase_defensively` | 957 | 方法 |
+| `Player.shot_priority_ready` | 992 | 方法 |
+| `Player.clearance_followup_ready` | 1004 | 方法 |
+| `Player.play_ball` | 1014 | 方法 |
+| `Player.defend_goal` | 1053 | 方法 |
+| `Player.recovery_side_ready` | 1085 | 方法 |
+| `Player.turn_and_clear` | 1106 | 方法 |
+| `Player.recover_position` | 1119 | 方法 |
+| `Player.receive_ball` | 1137 | 方法 |
+| `Player.block_path_projection` | 1149 | 方法 |
+| `Player.attack` | 1175 | 方法 |
+| `Player.guard` | 1200 | 方法 |
+| `Player.support` | 1228 | 方法 |
+| `Player.wait_away` | 1258 | 方法 |
+| `Player.recover_inactivity` | 1269 | 方法 |
+| `Player.take_kickoff` | 1367 | 方法 |
+| `Player.move_to_position` | 1410 | 方法 |
+| `Player._angular` | 1425 | 方法 |
 
 ### `src/tactics.py`
 
@@ -1512,8 +1519,8 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `TeamTactics._tackle_intent` | 577 | 方法 |
 | `TeamTactics._choose_tackler` | 585 | 方法 |
 | `TeamTactics.prepare_defensive_chase` | 597 | 方法 |
-| `TeamTactics._plan_defensive_chase` | 632 | 方法 |
-| `TeamTactics.plan` | 648 | 方法 |
+| `TeamTactics._plan_defensive_chase` | 633 | 方法 |
+| `TeamTactics.plan` | 649 | 方法 |
 
 ### `src/utils/__init__.py`
 

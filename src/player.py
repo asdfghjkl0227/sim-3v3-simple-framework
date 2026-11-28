@@ -115,6 +115,9 @@ class Player:
         self._kicking: bool = False
         self._clearance_pending = False
         self._shot_pending = False
+        self._urgent_contact_since = None
+        self._urgent_ball_anchor = self._urgent_ball_progress_at = None
+        self._urgent_retry_used = False
         self.defensive_chasing = False
         self.rule_discs: list[Obstacle] = []
         self.rule_own_half = False
@@ -373,6 +376,11 @@ class Player:
         power_clamped = max(KICK_POWER_MIN, min(KICK_POWER_MAX, power))
         if self.ball_motion is not None:
             self.ball_motion.observe_kick_request(self.context,self.id,power_clamped,kick_direction)
+        if not self._kicking and self.urgent_strike_ready():
+            arrived = self._urgent_contact_since
+            _log.info('CONTACT_STRIKE id=%d event=request contact_age=%.3f reach=%.3f power=%.1f',
+                      self.id,0. if arrived is None else self.context.now-arrived,
+                      dist(pose.x,pose.y,ball.x,ball.y),power_clamped)
         self._kicking = True
         self._clearance_pending = self.action in ('home:clear','goal:clear','penalty:clear')
         self._shot_pending = self.action == 'shoot'
@@ -877,6 +885,8 @@ class Player:
         ball = ctx.ball if ctx is not None else None
         if ball is None or pose is None:
             return SHOT_POWER
+        if self.urgent_strike_ready():
+            return SHOT_POWER
         dx,dy = ball.x-pose.x,ball.y-pose.y
         reach = math.hypot(dx,dy)
         tx,ty = target[0]-ball.x,target[1]-ball.y
@@ -893,10 +903,25 @@ class Player:
     def _shot_under_pressure(self):
         """对手进入球或出脚者周围的警戒范围，就不再等待调整。"""
         ball,pose = self.context.ball,self.pose
-        return any(r.pose is not None and min(
+        return any(r.pose is None or min(
             dist(r.pose.x,r.pose.y,ball.x,ball.y),
             dist(r.pose.x,r.pose.y,pose.x,pose.y)) <= SHOT_PRESSURE_DISTANCE_M
             for r in self.context.opponents.values())
+
+    def urgent_strike_ready(self) -> bool:
+        """正常活球的压迫近身机会；只判就绪，不自行授予出脚权或解除规则闸门。"""
+        ctx,pose = self.context,self.pose
+        ball = ctx.ball if ctx is not None else None
+        return (ball is not None and pose is not None and self._motion_allowed()
+                and not self.is_fallen and not self._recovering
+                and ctx.now >= max(self._recovery_soft_until,self._recovery_kick_until)
+                and ctx.game.state == GameState.PLAYING and ctx.game.set_play == SetPlay.NONE
+                and ctx.game.secondary_time <= 0
+                and dist(pose.x,pose.y,ball.x,ball.y) <= (
+                    KICK_EXIT_M if self._urgent_contact_since is not None
+                        and (self.is_kicking or self._clearance_pending or self._shot_pending)
+                    else URGENT_STRIKE_REACH_M)
+                and self._shot_under_pressure())
 
     def _prepare_unpressured_shot(self,target):
         """无压迫的慢球才短暂绕到球后；同一球位最多调整一次。"""
@@ -939,7 +964,8 @@ class Player:
                 or ctx.game.secondary_time > 0):
             self.stop()
             return
-        if dist(pose.x,pose.y,ball.x,ball.y) <= DEFENSIVE_CHASE_KICK_REACH_M:
+        if (dist(pose.x,pose.y,ball.x,ball.y) <= DEFENSIVE_CHASE_KICK_REACH_M
+                or self.urgent_strike_ready()):
             self.defensive_chasing = False
             self.action = 'home:clear'
             self.play_ball((ball.x,ball.y),target,power)
@@ -972,6 +998,7 @@ class Player:
                 and ctx.game.state == GameState.PLAYING and ctx.game.set_play == SetPlay.NONE
                 and ctx.game.secondary_time <= 0
                 and dist(pose.x,pose.y,ball.x,ball.y) <= (
+                    KICK_EXIT_M if self._shot_pending and self.urgent_strike_ready() else
                     SHOT_FOLLOW_REACH_M if self._shot_pending else SHOT_FOOT_REACH_M))
 
     def clearance_followup_ready(self) -> bool:
@@ -991,6 +1018,10 @@ class Player:
             return
         d = dist(pose.x,pose.y,ball.x,ball.y)
         speed = self.ball_motion.speed if self.ball_motion is not None else 0.0
+        if (self.action in ('shoot','advance','home:clear','goal:clear','penalty:clear')
+                and (self._clearance_pending or self._shot_pending) and self.urgent_strike_ready()):
+            self.kick(angle_to(ball.x,ball.y,*target),power)
+            return
         # 首脚无压迫时可短调；有人进入范围立即跳过，已出脚/补射绝不重做准备。
         if (self.action in ('shoot','advance') and d <= BALL_KICK_ENGAGE_M
                 and not self.is_kicking and not self._shot_pending
@@ -1235,10 +1266,14 @@ class Player:
         self.rule_discs = discs  # 本帧整段行走也避让，下一帧由状态机重置
         self.move_to_position(target)
 
-    def recover_inactivity(self, *, emergency=False, rule_only=False) -> bool:
+    def recover_inactivity(self, *, emergency=False, rule_only=False, contact_priority=False) -> bool:
         """仅用本地时钟防卡住；不用于球权开放、重启或返场判断。"""
         ctx,pose = self.context,self.pose
         ball = ctx.ball if ctx is not None else None
+        if not contact_priority:
+            self._urgent_contact_since = None
+            self._urgent_ball_anchor = self._urgent_ball_progress_at = None
+            self._urgent_retry_used = False
         if not self._motion_allowed() or ctx.game.state != GameState.PLAYING or pose is None or ball is None:
             self._activity_anchor = self._activity_since = None
             self._retreating = False
@@ -1261,8 +1296,37 @@ class Player:
             self._activity_ball = (ball.x,ball.y)
             if emergency:
                 # 已完成真实换位即可重新参与救险，不一直退到球外 3.6 m。
+                if contact_priority and self._retreating:
+                    self._urgent_contact_since = None  # 真正完成换位才开启下一次出脚机会。
                 self._retreating = False
                 self._rescue_target = None
+        if contact_priority:
+            if self._urgent_contact_since is None:
+                self._urgent_contact_since = ctx.now
+                self._urgent_ball_anchor = (ball.x,ball.y)
+                self._urgent_ball_progress_at = ctx.now
+                self._urgent_retry_used = False
+                self._retreating = False
+                self._rescue_target = None
+            if (self._urgent_ball_anchor is None or self._urgent_ball_progress_at is None
+                    or dist(ball.x,ball.y,*self._urgent_ball_anchor) >= INACTIVITY_PROGRESS_M):
+                self._urgent_ball_anchor = (ball.x,ball.y)
+                self._urgent_ball_progress_at = ctx.now
+                self._urgent_retry_used = False
+            contact_elapsed = ctx.now-self._urgent_ball_progress_at
+            # 不以重复kick请求重置物理活动计时；8秒保护仍按真实位置/球位进展执行。
+            if (ctx.now-self._activity_since < DEFENSIVE_CHASE_RULE_STALL_S
+                    and contact_elapsed < KICK_TASK_STALL_S):
+                if (self.is_kicking and not self._urgent_retry_used
+                        and contact_elapsed >= URGENT_STRIKE_RETRY_S):
+                    clear,shot = self._clearance_pending,self._shot_pending
+                    self.release_kick()
+                    self._clearance_pending,self._shot_pending = clear,shot
+                    self._urgent_retry_used = True
+                    _log.info('CONTACT_STRIKE id=%d event=refresh stalled=%.3f',self.id,contact_elapsed)
+                return False  # 先进入本帧唯一出脚者分派，不被上一段走位/脱困拦截。
+            if contact_elapsed >= KICK_TASK_STALL_S:
+                self._retreating = True  # 围着静止球走圈不能无限推迟换人/换位。
         stall_limit = (DEFENSIVE_CHASE_RULE_STALL_S if rule_only
                        else KICK_TASK_STALL_S if emergency and self.is_kicking
                        else ACTIVE_STALL_S if emergency else INACTIVITY_RECOVERY_S)

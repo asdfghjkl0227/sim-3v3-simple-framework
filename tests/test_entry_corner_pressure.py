@@ -150,10 +150,10 @@ class EntryCornerPressure(unittest.TestCase):
 
     def test_close_holder_is_tackled_while_another_player_covers_goal(self):
         self.tick(self.defense(-2.))
-        self.assertEqual(self.players[0].action, 'defend:chase')
-        self.assertFalse(self.players[0].is_kicking)
+        self.assertEqual(self.players[0].action, 'home:clear')
+        self.assertTrue(self.players[0].is_kicking)
         self.assertEqual(self.players[2].action, 'cover:goal')
-        self.assertEqual(sum(p.action == 'defend:chase' for p in self.players), 1)
+        self.assertEqual(sum(p.is_kicking for p in self.players), 1)
 
     def test_distant_defender_targets_ball_instead_of_goalside_waiting_point(self):
         self.tick(self.defense(-3.5))

@@ -606,6 +606,7 @@ class TeamTactics:
                 or ball.x >= HOME_HALF_TRIGGER_X_M or not eligible
                 or any(distance(point_of(p),(ball.x,ball.y)) <= DEFENSIVE_CHASE_KICK_REACH_M
                        for p in eligible)
+                or any(p.urgent_strike_ready() for p in eligible)
                 or (current is None and any(p.clearance_followup_ready() for p in eligible))):
             self.defensive_chaser_id = None
             return None

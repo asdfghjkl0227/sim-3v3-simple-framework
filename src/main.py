@@ -214,6 +214,10 @@ class SoccerSimAgent(SoccerAgentMixin, AgentBase):
                 if not p.recover_inactivity(emergency=True,rule_only=True):
                     active.append(p)
                 continue
+            if phase == Phase.NORMAL and p.urgent_strike_ready():
+                if not p.recover_inactivity(emergency=True,contact_priority=True):
+                    active.append(p)
+                continue
             if not ((phase == Phase.OUR_KICKOFF and p.id == store.kickoff_taker and not p.is_kicking)
                       or (phase == Phase.NORMAL and p.action in
                           ('cover:goal','mark:goal_cover','protect:goal'))) and p.recover_inactivity(
