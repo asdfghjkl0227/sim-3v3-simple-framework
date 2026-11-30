@@ -1,5 +1,7 @@
 # 稳定基线代码导览与新对话接手说明
 
+> 2026-11-30 受压解围纠偏：仅NORMAL本方半场已有受压解围任务，球退后或逼近门口0.35m时提前刷新、重选现有出球方向，并仅在纠偏当帧把交接优势由0.6m降为0.2m；连续恶化刷新间隔0.75秒。只有向前/安全向边路的移动才重置解围窗口，规则真实活动计时不变。受压解围第二人先封线，压力解除立即恢复前插；对方半场与无压迫行为保持。283项容器内隔离测试通过；与修改前对照360个场景（每场景5帧），前场、无压迫本方半场和定位球输出全部一致。未构建部署或仿真，物理效果待验证。见 [大脚响应记录](docs/contact-reaction.md)。
+
 > 2026-11-28 近身压迫响应：以用户回退的11.27.0为基线，2.5m压迫范围内且距球1m内先进入出脚分派，避免旧脱困排除；我方受压迫追球1m交接，其他仍0.9m。球无进展SDK首次刷新由4秒等待提前到2秒（绕球不清零），同帧补请求，4秒换位/8秒规则保护保留；请求不重置真实活动计时。269项容器内测试通过，核心流程已实测约2.02秒重试；最终补充测试/构建通过，未另开比赛；实际摆腿/触球反应尚未证明减半。见 [大脚响应记录](docs/contact-reaction.md)。
 
 > 2026-11-27 按压迫切换射门：对手距球或出脚球员不超过2.5m时立即请求射门；无人逼抢且慢球时，首脚最多调整0.45秒，站到球后并将朝向对准门内既定目标（15°容差）。有人进入当帧结束调整；已开始的SDK任务/连续补射不重新准备。防守追球与解围保持原流程。259项隔离测试通过，真实出脚效果未仿真验证。见 [射门记录](docs/shot-priority.md)。
@@ -45,7 +47,7 @@
 
 ### 0.2 本次版本范围
 
-最初基线覆盖 23 个源码文件、15 个测试文件、158 个测试方法、292 个参数赋值。2026-11-27 当前清单已更新为 23 个源码文件、25 个测试文件、269 个测试方法、332 个参数定义；当前指纹和索引见附录。
+最初基线覆盖 23 个源码文件、15 个测试文件、158 个测试方法、292 个参数赋值。2026-11-30 当前清单已更新为 23 个源码文件、26 个测试文件、283 个测试方法、336 个参数定义；当前指纹和索引见附录。
 
 记录时 Git HEAD 为 `5651a383f0ef2209b430a9b8c1a58a44e0277de4`，提交说明 `11.21.0`。开始整理前，Git 仅报告 `.booster-studio/project.json` 有本地改动，`src/` 和 `tests/` 未显示改动。本次保留原有 Studio 改动。
 
@@ -76,7 +78,7 @@
 - 保留一个球门保护者，从其余球员中选择处理球的人；门将明显更适合近门解围时可以出击，由别人补球门。
 - 处理者按预测拦截成本和迟滞选出；接近球或已启动踢球任务时，尽量维持 SDK 持续任务。
 - 正常打法不因比分领先、球进入本方半场或旧反抢计时结束而全队退守。`plan()` 将 `mode` 设为 `possession`。
-- 对方控制球时，一人主动争抢，另一名非门将球员压迫预计出球点；我方推进时，第三人向前侧翼接应。
+- 对方控制球时，一人主动争抢，另一名非门将球员压迫预计出球点；我方推进时，第三人向前侧翼接应。本方半场受压解围未完成时第二人先封线，压力解除立即恢复侧翼前插。
 - 门线救险和本方禁区解围优先于普通传球、射门和前插。
 - 我方半场正常活球优先 9.5 大脚解围，不先停步转身；对方半场非我方控球时保留0.9m侧前方直接踢球，不先完成原地转身。保持门将保护及独占出脚权。
 - 有传球计划、离脚观测、接球专用动作和接球确认；这些是位置估计，不是官方触球记录。
@@ -113,7 +115,7 @@
 │  ├─ main.py                        比赛阶段、跨帧总状态、重启及 READY 行为
 │  ├─ tactics.py                     正常比赛全队规划，输出 Intent
 │  ├─ player.py                      单机器人状态、动作、导航和安全出口
-│  ├─ param.py                       329 个集中参数
+│  ├─ param.py                       336 个集中参数
 │  ├─ evaluation.py                  事件和奖励账本
 │  ├─ utils/
 │  │  ├─ __init__.py                 几何和障碍工具的导出
@@ -134,7 +136,7 @@
 │     ├─ game_codec.py               裁判 JSON 解码
 │     ├─ debugdraw.py                调试图形发布
 │     └─ log_publisher.py            Python 日志发布
-├─ tests/                           24 个假后端测试文件，见第 11 节
+├─ tests/                           26 个假后端测试文件，见第 11 节
 ├─ docs/                            平台接口文档及历史调试记录
 ├─ res/logo.png                     Agent 图标
 └─ build/*.agent                    现有构建产物，不是策略源码
@@ -279,7 +281,7 @@ flowchart TD
 6. 门将明显更近且满足出击条件时接管，另一个剩余球员补保护位。
 7. 仅在对方半场、没有脚下射门/补射机会且非我方控球时检查非门将侧前方机会；同一处理者直接更新旧SDK任务的方向和力度，不取消任务、不先等待转向；已进入的侧前方动作继续保持。不同球员接管仍保护近球 SDK 任务及脚边处理者，新人须近超过 0.6 m。再更新盯人归属；当前不使用 `_marking()` 返回的动作。
 8. 决定处理者动作：门线解围 → 门将禁区解围 → 我方半场大脚解围 → 对方半场脚下射门/补射 → 侧前方直接衔接兜射 → 已离脚传球迎接 → 开球跟进 → 对方控球争抢 → 普通处理球。
-9. 给保护者分配 `cover:goal`；其他人危险时封出球点，无威胁时向前侧翼接应。
+9. 给保护者分配 `cover:goal`；其他人危险或本方半场处理者受压解围时封线，即使球权估计为ours/loose也不提前前插；压力解除即恢复原侧翼接应。
 10. 有效传球计划最后覆盖指定接球人的站位，保持唯一的接球责任。
 
 ### 5.3 当前生效的主要函数
@@ -304,7 +306,7 @@ flowchart TD
 | `_keeper_target()` | 门线前默认 0.5 m；慢球近门可前移到 0.8 m 封角；优先按来球轨迹预测 y，再退化为球门连线 |
 | `_cover_target()` | 根据球和对手生成第二保护点，与门将保持纵深和横向间距；当前用于门线危险时第三人的补位 |
 | `_tackle_intent()` | 2 m 内或仍在持续任务的退出距离内请求踢球争抢；远处去预测点迎球 |
-| `_choose_tackler()` | 按距球选择并保持原人选，只有队友明显更近等情况才交接；调用者负责候选资格 |
+| `_choose_tackler()` | 按距球选择并保持原人选，普通交接优势0.6m；仅本方半场受压解围恶化/停滞纠偏当帧降为0.2m，候选资格及门将出击闸门不变 |
 
 ### 5.4 保留但未接入当前主分派的方法
 
@@ -430,7 +432,7 @@ flowchart TD
 | `_plan_heading()` | 从目标方向向两侧扫描，奇偶号选择先试侧，优先够空且偏角小的方向 |
 | `_heading_clearance()` | 只计前方射线障碍，避免身后障碍把所有候选都判堵 |
 | `_behind_ball()` | 计算球相对目标方向后方的站位 |
-| `recover_inactivity()` | 普通移动1.6秒、踢球任务4秒换位；压迫近身先保出脚窗口，2秒无进展单次刷新，同帧补踢；真实活动计时不因请求重置 |
+| `recover_inactivity()` | 普通移动1.6秒、踢球任务4秒换位；受压近身2秒无有效进展单次刷新，本方半场解围球退后/逼近门口0.35m可提前纠偏（间隔0.75秒）。解围球向后/向门口移动不重置出脚预算；规则真实活动计时不变 |
 | `wait_away()` | 添加以球为中心 3.6 m 的等待禁圈，投影目标后整段走位也避让 |
 
 `recover_inactivity(emergency=True)` 选择短距离主动换位，允许其他队友接手；非主动模式才使用远离球的等待点。不是每种卡住都直接退到 3.6 m 外。
@@ -682,7 +684,7 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 
 ## 11. `tests/`：每个测试文件做什么
 
-当前 25 个文件使用标准 `unittest`。`test_compliance.py` 提供共享假后端 `Backend`、默认 `context()` 和入口导入替身；不实例化平台 Agent，不启动 ROS 或真实 SDK。其他测试复用这些夹具，构造人工位置和裁判状态，再检查动作和命令。2026-11-27 行走控制更新后 189 项通过，本轮增加 11 项重启力度测试后 200 项通过，半场边线球调整后 202 项通过，本轮新增 9 项回防侧前方测试后 211 项通过，前次修正后 216 项通过，大脚优先和接应让路更新后 224 项通过，连续解围后 230 项通过，射门优先后238项通过，撤销身体对抗后238项通过，侧前方直接衔接后239项通过，专属追球后252项通过，按压迫射门后259项通过，近身响应后266项通过；以下表与附录 D 按当前源码刷新。
+当前 26 个文件使用标准 `unittest`。`test_compliance.py` 提供共享假后端 `Backend`、默认 `context()` 和入口导入替身；不实例化平台 Agent，不启动 ROS 或真实 SDK。其他测试复用这些夹具，构造人工位置和裁判状态，再检查动作和命令。2026-11-27 行走控制更新后 189 项通过，本轮增加 11 项重启力度测试后 200 项通过，半场边线球调整后 202 项通过，本轮新增 9 项回防侧前方测试后 211 项通过，前次修正后 216 项通过，大脚优先和接应让路更新后 224 项通过，连续解围后 230 项通过，射门优先后238项通过，撤销身体对抗后238项通过，侧前方直接衔接后239项通过，专属追球后252项通过，按压迫射门后259项通过，近身响应后266项通过；以下表与附录 D 按当前源码刷新。
 
 | 文件 | `test_*` 数 | 重点覆盖 |
 | --- | ---: | --- |
@@ -711,7 +713,8 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `test_shot_priority.py` | 15 | 有压迫直接射门、无人时短调站位及朝向、压迫进入当帧中止、范围含球和球员、准备截止、快球不等、SDK/补射连续、传球锁定、选人稳定、官方闸门与有界脱困 |
 | `test_defensive_chase.py` | 13 | 近身/转弯/侧退不降追球指令、普通行走不变、锁人/职责分配、只保留规则脱困、0.9m接SDK、任务衔接、状态重选与边界保护 |
 | `test_contact_reaction.py` | 10 | 旧脱困不抢占出脚、2秒单次刷新/同帧补踢、绕球不清零、球进展重置、SDK绕行补踢连续、有界无活动、无人不刷新、未知对手、规则与起身、大脚力度 |
-| **合计** | **269** | 2026-11-28 容器内隔离测试通过；不代表实际摆腿反应已减半 |
+| `test_defensive_clearance_recovery.py` | 14 | 受压退球提前刷新、有界重试/交接、活动与有效进展分离、补防/恢复前插、前场保留、官方停止 |
+| **合计** | **283** | 2026-11-30 容器内隔离测试通过；物理解围效果待验证 |
 
 附录 D 给出全部测试方法名和源码行号。测试名称不等于当前分派描述；某些测试直接调用辅助方法，某些旧名称仍保留旧语义，判断覆盖时要看断言。
 
@@ -792,10 +795,10 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 
 ## 附录 A. 当前工作区的版本指纹
 
-2026-11-27 按当前原始字节刷新，含防守专属追球、事件分配及按压迫切换射门。
+2026-11-30 按当前原始字节刷新，含受压解围恶化纠偏及第二人补防。
 
-- 源码：23 个 Python 文件；聚合 SHA-256：`70a512996bc7b4ea331644727e9b82a11d4917cd2a9dfd72adf748dc63bbd8f9`。
-- 源码加测试：48 个 Python 文件；聚合 SHA-256：`7d93cae63c12eae2e6f993fe00ca8b2b43c74029d70e8841c58141b100e41018`。
+- 源码：23 个 Python 文件；聚合 SHA-256：`1e5ce06a76485c8a57c333d247bbfdd604dc1ba4e79ec046ea635e05d3eb75eb`。
+- 源码加测试：49 个 Python 文件；聚合 SHA-256：`f61cb380c3197af6af8e083799a09d135edeac54dce82d1f7802b10fe01c4d5e`。
 - 算法：按项目相对 POSIX 路径排序，依次加入路径 UTF-8、零字节、文件原始字节、零字节，再取 SHA-256。
 - 文档不计入聚合；配置单列。
 
@@ -814,9 +817,9 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `src/framework/runtime.py` | 292 | `85e58b8907f583a8c05b3be05d890bcaafb2c1305fbc8802e1d29f20bed4d338` |
 | `src/framework/types.py` | 246 | `07ebab5eb0bd652f5cd34f4495ab4a8d70927e737fe6004f72f2829c8d293613` |
 | `src/main.py` | 792 | `5d02ca2c245e352fc13134acccd97ba3ea69f2b2fac540e7571cc8231f107525` |
-| `src/param.py` | 436 | `6349476a99dde36919c99d3ca828c946850cca2cc5f9129c1b8dd7365be1f378` |
-| `src/player.py` | 1426 | `5db445e03dc22c258e095216438e4c2183a2f8e55e67605ff26e2c75da30eb93` |
-| `src/tactics.py` | 802 | `d57a53d393d926d2d192a81658ef68a40064d57029a8b7e0485e36a3318dc5c5` |
+| `src/param.py` | 440 | `f78faac48af23056db1ca010f287ce175a6733d1442e42f74ba4e924a6337fe8` |
+| `src/player.py` | 1477 | `782745d9afe6968513906dda8e7dabd33109c53985f1810ca9d8af108c133fc7` |
+| `src/tactics.py` | 805 | `5488ecf16d433ed91ce275813c3d373e0afca244396ee232a49256a04916d5d4` |
 | `src/utils/__init__.py` | 41 | `854ee6bdc01ed54f02c1b476dc928e272acc2acb3cda404f1d53069b6b6e6ac2` |
 | `src/utils/ball_motion.py` | 190 | `12a71c4b78f6d047414a02d38657c98d2e1184fa82e7e29c54c7a3e95cb4e599` |
 | `src/utils/geom.py` | 68 | `582ebb4f8d83d9f7df5daa8381e6014e253b3c37ff77b25e87e96385b7cca98a` |
@@ -833,6 +836,7 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `tests/test_compliance.py` | 436 | `79291c5328c75314f6e0aa28fcdbab073da4a3e54e9f7a64e5559ac36afb68ff` |
 | `tests/test_contest_continuity.py` | 77 | `5b3cefb6b9f2e761b78761e2fab25837273fd0766ae42a83a7495b91af336b09` |
 | `tests/test_defensive_chase.py` | 147 | `c00f34ec3611552b2d09281fbb5e6e479d8cc251e51b210b6548d920983f3880` |
+| `tests/test_defensive_clearance_recovery.py` | 180 | `e593a13879a539e2432fb015e0723dc73d4a2d112472d6674b345d5481c2ee27` |
 | `tests/test_defensive_cover.py` | 53 | `d3a74e61c2d391dbcd90f92f8bae557b55de2e5d683288f1aac5a399928486fe` |
 | `tests/test_entry_corner_pressure.py` | 188 | `ef931e23caaf3a60ee2cd22e6381da602f921a51a9408a217f8daf81b8972b36` |
 | `tests/test_home_half_defense.py` | 130 | `8bd6ed24f343d87c51a19d6a82a93da02fec8424d13f0c3f70f03764ced7aff4` |
@@ -1027,170 +1031,174 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `DEFENSIVE_CHASE_RULE_STALL_S`（262） | `8.0` | 只为10秒无活动规则留余量，不使用普通1.6秒脱困抢占追球。 | `player.py` |
 | `CLEARANCE_FOLLOW_REACH_M`（263） | `2.5` | 一脚未解出时，仍在此范围内即可连续请求第二脚。 | `player.py` |
 | `CLEARANCE_RELEASE_X_M`（264） | `0.5` | 刚越中线但仍近身的回弹球，继续解围；远离后恢复普通进攻。 | `player.py` |
-| `ADVANCE_POWER`（265） | `5.0` | — | — |
-| `TACTIC_AUDIT_INTERVAL_S`（266） | `2.0` | — | `main.py` |
-| `PASS_MIN_DISTANCE_M`（267） | `1.6` | 允许小范围短传，避免等待队友拉开过远。 | `tactics.py` |
-| `PASS_MAX_DISTANCE_M`（268） | `8.0` | — | `tactics.py` |
-| `PASS_LANE_CLEARANCE_M`（269） | `0.7` | — | `tactics.py` |
-| `PASS_ARRIVAL_SPEED_MPS`（270） | `0.6` | — | `tactics.py` |
-| `PASS_POWER_MIN`（271） | `1.0` | — | `tactics.py` |
-| `PASS_POWER_MAX`（272） | `3.0` | — | `tactics.py` |
-| `PASS_PRESSURE_M`（273） | `1.3` | — | — |
-| `PASS_PROGRESS_MIN_M`（274） | `0.6` | — | `tactics.py` |
-| `PASS_PLAN_HOLD_S`（275） | `4.0` | 缩短未出脚计划上限；球离脚后仍按球速估接球窗口。 | `tactics.py` |
-| `PASS_FLIGHT_HOLD_S`（276） | `2.0` | — | `tactics.py` |
-| `PASS_LAUNCH_DISTANCE_M`（277） | `0.25` | — | `tactics.py` |
-| `PASS_LAUNCH_SPEED_MPS`（278） | `0.35` | — | `tactics.py` |
-| `PASS_LAUNCH_DIRECTION_COS`（279） | `0.75` | — | `tactics.py` |
-| `PASS_RUN_AHEAD_M`（280） | `2.0` | — | `tactics.py` |
-| `PASS_RUN_HOLD_S`（281） | `3.0` | — | `tactics.py` |
-| `PASS_LEAD_TIME_S`（282） | `0.45` | — | — |
-| `PASS_LEAD_MAX_M`（283） | `0.7` | — | `tactics.py` |
-| `LEAD_DEFEND_GOAL_MARGIN`（284） | `2` | — | — |
-| `BALL_FAST_INTERCEPT_MPS`（285） | `0.8` | — | — |
-| `BALL_KICK_ENGAGE_M`（286） | `2.0` | — | `player.py`, `tactics.py` |
-| `SHOT_AIM_HOLD_S`（287） | `1.2` | — | `tactics.py` |
-| `SHOT_AIM_SWITCH_CLEARANCE_M`（288） | `0.2` | — | `tactics.py` |
-| `SHOT_AIM_RESET_M`（289） | `1.0` | — | `tactics.py` |
-| `KEEPER_IDLE_SHUFFLE_S`（290） | `5.5` | 门将只在门线附近短横移，不参加普通向前脱困。 | `player.py` |
-| `KEEPER_IDLE_SHUFFLE_M`（291） | `0.35` | — | `player.py` |
-| `KEEPER_CLEAR_REACH_M`（292） | `1.25` | — | `player.py`, `tactics.py` |
-| `KEEPER_SWEEP_REACH_M`（293） | `1.4` | — | — |
-| `KEEPER_CONTEST_REACH_M`（294） | `2.6` | 近门慢球且门将明显更近时，主动出击解围。 | `tactics.py` |
-| `KEEPER_CONTEST_ADVANTAGE_M`（295） | `0.45` | — | `tactics.py` |
-| `KEEPER_ADVANCE_DEPTH_M`（296） | `0.8` | — | `tactics.py` |
-| `KEEPER_ADVANCE_BALL_GAP_M`（297） | `0.55` | — | `tactics.py` |
-| `KEEPER_FAST_SHOT_MPS`（298） | `0.8` | — | `player.py`, `tactics.py` |
-| `KEEPER_INCOMING_VX_MPS`（299） | `-0.2` | — | `player.py`, `tactics.py` |
-| `KEEPER_FOOT_REACH_M`（300） | `0.4` | — | `tactics.py` |
-| `KEEPER_GOALSIDE_MARGIN_M`（301） | `0.2` | — | `player.py` |
-| `KICKOFF_SIDE_ANGLE_RAD`（302） | `math.radians(45)` | — | `player.py` |
-| `KICKOFF_PASS_ANGLE_RAD`（303） | `math.radians(45)` | 低力度向前斜推，主罚连续跟进，避免横传长时间暴露。 | `main.py` |
-| `KICKOFF_RECEIVER_X_M`（304） | `-0.8` | 给行走惯性留半场余量，避免接应者在中线附近越界。 | `main.py` |
-| `KICKOFF_RECEIVER_Y_M`（305） | `2.05` | — | `main.py` |
-| `KICKOFF_FOLLOW_S`（306） | `4.0` | — | `tactics.py` |
-| `KICKOFF_AUDIT_S`（307） | `0.25` | — | `main.py` |
-| `KICKOFF_EVIDENCE_S`（308） | `8.0` | 取证窗口独立于4秒接应保持，不用于裁判放行。 | `main.py` |
-| `PRESS_SUPPORT_LOOKAHEAD_S`（309） | `0.6` | — | `tactics.py` |
-| `PRESS_SUPPORT_DEPTH_M`（310） | `0.8` | — | — |
-| `PRESS_SUPPORT_WIDTH_M`（311） | `1.6` | — | — |
-| `BALL_TURN_LATENCY_S_PER_RAD`（312） | `0.25` | 到球估计考虑转身；不假定机器人能瞬时变向。 | `utils/ball_motion.py` |
-| `PASS_FLIGHT_ESTIMATE_SPEED_MPS`（313） | `1.5` | — | `tactics.py` |
-| `PASS_INTERCEPT_FRACTIONS`（314） | `(0.25,0.5,0.75,1.0)` | — | `tactics.py` |
-| `PASS_RACE_MARGIN_S`（315） | `0.15` | — | `tactics.py` |
-| `RESTART_SUPPORT_DEPTH_M`（316） | `2.5` | — | `main.py` |
-| `TACTIC_CLEARANCE_Y_M`（317） | `3.0` | — | `tactics.py` |
-| `TACTIC_TARGET_REFRESH_M`（318） | `0.5` | — | — |
-| `TACTIC_MIN_ACTION_HOLD_S`（319） | `0.35` | — | — |
-| `RESTART_SAFE_PASS_POWER`（320） | `1.8` | — | — |
-| `NAV_STALL_S`（323） | `0.8` | 寻路无进展时改道；这些计时不用于比赛放行。 | `player.py` |
-| `NAV_PROGRESS_M`（324） | `0.18` | — | `player.py` |
-| `NAV_DETOUR_LENGTH_M`（325） | `1.1` | — | `player.py` |
-| `NAV_DETOUR_HOLD_S`（326） | `0.9` | — | `player.py` |
-| `NAV_DETOUR_ARRIVE_M`（327） | `0.25` | — | `player.py` |
-| `NAV_ROLE_ROTATE_S`（328） | `1.6` | — | `player.py` |
-| `NAV_TARGET_CHANGE_M`（329） | `2.0` | — | `player.py` |
-| `NAV_ESCAPE_ANGLES`（330） | `tuple(math.radians(a) for a in (60,-60,90,-90,120,-120,180))` | — | `player.py` |
-| `TACTIC_RECOVERY_OFFSET_M`（331） | `1.2` | — | — |
-| `READY_RETURN_X_M`（334） | `-0.65` | 重开回位、返场与门线救险 | `main.py` |
-| `READY_RETURN_LANE_M`（335） | `2.5` | — | `main.py` |
-| `READY_TEAM_SEPARATION_M`（336） | `0.85` | — | `main.py` |
-| `GOAL_DANGER_DEPTH_M`（337） | `1.5` | — | `utils/rules.py` |
-| `GOAL_DANGER_WIDTH_MARGIN_M`（338） | `0.6` | — | `tactics.py`, `utils/rules.py` |
-| `GOAL_LINE_KICK_FIELD_MARGIN_M`（339） | `0.03` | — | `player.py` |
-| `GOAL_CLEAR_SIDE_M`（340） | `2.8` | — | `player.py` |
-| `GOAL_CLEAR_FORWARD_M`（341） | `4.0` | — | `tactics.py` |
-| `GOAL_CLEAR_AIM_HOLD_S`（342） | `0.9` | — | `player.py` |
-| `GOAL_CLEAR_AIM_RESET_M`（343） | `0.8` | — | `player.py` |
-| `GOAL_CLEAR_SWITCH_ADVANTAGE_M`（344） | `0.25` | — | `player.py` |
-| `GOAL_CLEAR_BLOCKED_M`（345） | `0.35` | — | `player.py` |
-| `ACTIVE_REPOSITION_M`（346） | `0.75` | — | `player.py` |
-| `ACTIVE_REPOSITION_MIN_BALL_M`（347） | `0.65` | — | `player.py` |
-| `READY_PRESS_X_M`（350） | `-0.8` | 2026-11-18：比赛收益优先。净胜至少两球才收缩；落后全队前压。 | — |
-| `READY_PRESS_WING_M`（351） | `2.3` | — | — |
-| `READY_BASE_X_M`（352） | `-5.8` | — | `main.py` |
-| `ATTACK_BASE_DEPTH_M`（353） | `4.5` | — | — |
-| `ATTACK_BASE_LIMIT_X_M`（354） | `1.0` | — | — |
-| `CHASE_BASE_DEPTH_M`（355） | `3.5` | — | — |
-| `DEFEND_TRANSITION_X_M`（356） | `1.5` | — | — |
-| `MARK_GOALSIDE_M`（357） | `0.85` | — | `tactics.py` |
-| `MARK_SWITCH_COST_M`（358） | `0.5` | — | `tactics.py` |
-| `PRESS_GOALSIDE_M`（359） | `0.55` | — | — |
-| `PRESS_CONTEST_M`（360） | `1.4` | — | — |
-| `TACKLE_ENGAGE_M`（361） | `2.0` | — | `tactics.py` |
-| `TACKLE_REENGAGE_M`（362） | `2.5` | — | — |
-| `TACKLE_GOALSIDE_MARGIN_M`（363） | `0.35` | — | `tactics.py` |
-| `TACKLE_SWITCH_ADVANTAGE_M`（364） | `0.6` | 接近同一球时保留处理者，队友明显更近才接替。 | `tactics.py` |
-| `CORNER_LANE_RADIUS_M`（365） | `0.85` | — | `main.py` |
-| `CORNER_BALL_CLEAR_M`（366） | `1.3` | — | `main.py` |
-| `CORNER_YIELD_STEP_M`（367） | `1.6` | — | `main.py` |
-| `CORNER_SUPPORT_INSET_M`（368） | `2.4` | — | `main.py` |
-| `TOUCHLINE_ZONE_M`（369） | `0.8` | — | `evaluation.py`, `tactics.py`, `utils/rules.py` |
-| `LIVE_BALL_FIELD_MARGIN_M`（370） | `0.03` | — | `utils/rules.py` |
-| `TOUCHLINE_ROBOT_EXCURSION_M`（371） | `0.85` | SDK实测球后接近到边线外约0.53m，留完成动作的空间 | `utils/rules.py` |
-| `BOUNDARY_RETURN_DEPTH_M`（372） | `2.0` | — | `tactics.py` |
-| `BOUNDARY_INWARD_M`（373） | `2.0` | — | `tactics.py` |
-| `BOUNDARY_RECEIVE_INSET_M`（374） | `1.0` | — | `tactics.py` |
-| `BOUNDARY_ARRIVAL_SPEED_MPS`（375） | `0.25` | — | `tactics.py` |
-| `RESTART_INWARD_MIN_SIN`（376） | `0.5` | — | `utils/rules.py` |
-| `PASS_RECEIVER_SPACE_M`（377） | `0.8` | — | `tactics.py` |
-| `PASS_ABORT_LANE_M`（378） | `0.4` | — | `tactics.py` |
-| `PASS_OVERSHOOT_M`（379） | `0.8` | — | `tactics.py` |
-| `PASS_OFFLINE_M`（380） | `1.2` | — | `tactics.py` |
-| `RECEIVE_CUSHION_OFFSET_M`（381） | `0.25` | — | `tactics.py` |
-| `RECEIVE_REACH_M`（382） | `0.65` | — | `tactics.py` |
-| `RECEIVE_SPEED_MPS`（383） | `0.7` | — | `player.py`, `tactics.py` |
-| `RECEIVE_LOOKAHEAD_S`（384） | `0.45` | — | — |
-| `PASS_MIN_FLIGHT_S`（385） | `0.35` | — | — |
-| `PASS_RECEIVE_GRACE_S`（386） | `1.2` | — | `tactics.py` |
-| `PASS_READY_TOL_M`（387） | `0.45` | — | `tactics.py` |
-| `CONTROL_HOLD_S`（388） | `0.22` | — | `evaluation.py` |
-| `CONTROL_REACH_M`（389） | `0.9` | — | `evaluation.py` |
-| `CONTROL_ADVANTAGE_M`（390） | `0.15` | — | `evaluation.py` |
-| `CONTROL_LOSS_S`（391） | `1.2` | — | `evaluation.py` |
-| `EVENT_CLEARANCE_TRAVEL_M`（392） | `1.5` | — | `evaluation.py` |
-| `EVENT_CLEARANCE_MARGIN_M`（393） | `0.4` | — | `evaluation.py` |
-| `EVENT_WINDOW_S`（394） | `6.0` | — | `evaluation.py` |
-| `EVENT_BOUNDARY_RECOVER_M`（395） | `1.0` | — | `evaluation.py` |
-| `EVENT_HISTORY_LIMIT`（396） | `200` | — | `evaluation.py` |
-| `REWARD_RECEIVE`（397） | `0.2` | — | `evaluation.py`, `tactics.py` |
-| `REWARD_LOSS`（398） | `-0.2` | — | `evaluation.py`, `tactics.py` |
-| `REWARD_INTERCEPT`（399） | `0.3` | — | `evaluation.py` |
-| `REWARD_DISPOSSESSED`（400） | `-0.3` | — | `evaluation.py`, `tactics.py` |
-| `REWARD_BOUNDARY_SAVE`（401） | `0.3` | — | `evaluation.py` |
-| `REWARD_CLEARANCE`（402） | `0.6` | — | `evaluation.py` |
-| `REWARD_PENALTY`（403） | `-0.5` | — | `evaluation.py` |
-| `REWARD_GOAL`（404） | `1.0` | — | `evaluation.py` |
-| `GOAL_RESCUE_BACK_MARGIN_M`（405） | `0.1` | — | `player.py`, `utils/rules.py` |
-| `GOAL_RESCUE_POST_MARGIN_M`（406） | `0.25` | — | `player.py`, `utils/rules.py` |
-| `SHOT_BOX_POWER`（409） | `8.5` | 对方禁区内射门，保留近门准确性。 | `player.py` |
-| `SHOT_FOOT_REACH_M`（410） | `0.8` | 对方半场脚下球优先射门；仅无压迫首脚允许短调。 | `player.py` |
-| `SHOT_FOLLOW_REACH_M`（411） | `1.2` | 首脚后球仍近身时继续补射，任务结束也不重新准备。 | `player.py` |
-| `SIDE_TACKLE_POWER`（412） | `6.5` | 侧身近球抢断：先改变球路，不等完整正面调整。 | `player.py`, `tactics.py` |
-| `SIDE_TACKLE_REACH_M`（413） | `0.9` | — | `player.py` |
-| `SIDE_TACKLE_FORWARD_COS`（414） | `0.5` | — | `player.py` |
-| `SHOT_PRESSURE_DISTANCE_M`（415） | `2.5` | 对手距球或机器人不超过此值，立即请求出脚。 | `player.py` |
-| `URGENT_STRIKE_REACH_M`（416） | `1.0` | 压迫近身响应，见大脚响应记录 | `player.py` |
-| `URGENT_STRIKE_RETRY_S`（417） | `2.0` | 压迫近身响应，见大脚响应记录 | `player.py` |
-| `SHOT_SETUP_MAX_S`（418） | `0.45` | 无压迫时仅允许一次短调整，不能无限等站位。 | `player.py` |
-| `SHOT_SETUP_RESET_M`（419） | `0.8` | — | `player.py` |
-| `SHOT_SETUP_REACH_M`（420） | `1.3` | — | `player.py` |
-| `SHOT_SETUP_LATERAL_M`（421） | `0.3` | — | `player.py` |
-| `SHOT_SETUP_BEHIND_M`（422） | `0.1` | — | `player.py` |
-| `SHOT_SETUP_BALL_SPEED_MPS`（423） | `0.35` | — | `player.py` |
-| `SHOT_SETUP_HEADING_TOL_RAD`（424） | `math.radians(15)` | 无压迫调整时同时对准出球方向。 | `player.py` |
-| `ATTACK_SUPPORT_BALL_GAP_M`（425） | `1.15` | — | `tactics.py` |
-| `ATTACK_SUPPORT_HANDLER_GAP_M`（426） | `0.85` | — | `tactics.py` |
-| `ATTACK_SHOT_LANE_RADIUS_M`（427） | `0.65` | — | `tactics.py` |
-| `ATTACK_SHOT_LANE_STEP_M`（428） | `0.8` | — | `main.py`, `tactics.py` |
-| `DEFENSE_SCREEN_DISTANCE_M`（429） | `1.8` | 第二名前场人封球到己方门的线路。 | `tactics.py` |
-| `DEFENSE_SCREEN_KEEPER_GAP_M`（430） | `1.2` | — | `tactics.py` |
-| `DEFENSE_SCREEN_Y_LIMIT_M`（431） | `1.6` | — | `tactics.py` |
-| `RESTART_RECEIVER_ADVANCE_M`（432） | `2.5` | — | `main.py` |
-| `RESTART_RECEIVER_WIDTH_M`（433） | `2.0` | — | `main.py` |
-| `OUR_HALF_THROW_RECEIVER_DISTANCE_SCALE`（434） | `1.6` | 我方半场边线球：接应点距主罚球员增加60%，仍钳制在场内。 | `main.py` |
-| `RESTART_RECEIVER_LANE_GAP_M`（435） | `0.95` | 接应者让出实际出球及主罚接近通道，宽于门球挡线检测。 | `main.py` |
-| `RESTART_RECEIVER_YIELD_STEP_M`（436） | `1.2` | 已挡在通道上时先向侧面就近让开。 | `main.py` |
+| `DEFENSE_CLEAR_WORSEN_M`（265） | `0.35` | 受压解围中球退后/逼近门口此距离，提前纠偏，不等静止。 | `player.py` |
+| `DEFENSE_CLEAR_RECHECK_S`（266） | `0.75` | 威胁连续恶化时的刷新间隔，避免逐帧重启SDK。 | `player.py` |
+| `DEFENSE_CLEAR_BACK_TOLERANCE_M`（267） | `0.1` | 向边路移动只允许此退后误差，才算有效解围进展。 | `player.py` |
+| `DEFENSE_CLEAR_SWITCH_ADVANTAGE_M`（268） | `0.2` | 仅防守纠偏当帧降低交接余量，仍要求队友明显更近。 | `tactics.py` |
+| `ADVANCE_POWER`（269） | `5.0` | — | — |
+| `TACTIC_AUDIT_INTERVAL_S`（270） | `2.0` | — | `main.py` |
+| `PASS_MIN_DISTANCE_M`（271） | `1.6` | 允许小范围短传，避免等待队友拉开过远。 | `tactics.py` |
+| `PASS_MAX_DISTANCE_M`（272） | `8.0` | — | `tactics.py` |
+| `PASS_LANE_CLEARANCE_M`（273） | `0.7` | — | `tactics.py` |
+| `PASS_ARRIVAL_SPEED_MPS`（274） | `0.6` | — | `tactics.py` |
+| `PASS_POWER_MIN`（275） | `1.0` | — | `tactics.py` |
+| `PASS_POWER_MAX`（276） | `3.0` | — | `tactics.py` |
+| `PASS_PRESSURE_M`（277） | `1.3` | — | — |
+| `PASS_PROGRESS_MIN_M`（278） | `0.6` | — | `tactics.py` |
+| `PASS_PLAN_HOLD_S`（279） | `4.0` | 缩短未出脚计划上限；球离脚后仍按球速估接球窗口。 | `tactics.py` |
+| `PASS_FLIGHT_HOLD_S`（280） | `2.0` | — | `tactics.py` |
+| `PASS_LAUNCH_DISTANCE_M`（281） | `0.25` | — | `tactics.py` |
+| `PASS_LAUNCH_SPEED_MPS`（282） | `0.35` | — | `tactics.py` |
+| `PASS_LAUNCH_DIRECTION_COS`（283） | `0.75` | — | `tactics.py` |
+| `PASS_RUN_AHEAD_M`（284） | `2.0` | — | `tactics.py` |
+| `PASS_RUN_HOLD_S`（285） | `3.0` | — | `tactics.py` |
+| `PASS_LEAD_TIME_S`（286） | `0.45` | — | — |
+| `PASS_LEAD_MAX_M`（287） | `0.7` | — | `tactics.py` |
+| `LEAD_DEFEND_GOAL_MARGIN`（288） | `2` | — | — |
+| `BALL_FAST_INTERCEPT_MPS`（289） | `0.8` | — | — |
+| `BALL_KICK_ENGAGE_M`（290） | `2.0` | — | `player.py`, `tactics.py` |
+| `SHOT_AIM_HOLD_S`（291） | `1.2` | — | `tactics.py` |
+| `SHOT_AIM_SWITCH_CLEARANCE_M`（292） | `0.2` | — | `tactics.py` |
+| `SHOT_AIM_RESET_M`（293） | `1.0` | — | `tactics.py` |
+| `KEEPER_IDLE_SHUFFLE_S`（294） | `5.5` | 门将只在门线附近短横移，不参加普通向前脱困。 | `player.py` |
+| `KEEPER_IDLE_SHUFFLE_M`（295） | `0.35` | — | `player.py` |
+| `KEEPER_CLEAR_REACH_M`（296） | `1.25` | — | `player.py`, `tactics.py` |
+| `KEEPER_SWEEP_REACH_M`（297） | `1.4` | — | — |
+| `KEEPER_CONTEST_REACH_M`（298） | `2.6` | 近门慢球且门将明显更近时，主动出击解围。 | `tactics.py` |
+| `KEEPER_CONTEST_ADVANTAGE_M`（299） | `0.45` | — | `tactics.py` |
+| `KEEPER_ADVANCE_DEPTH_M`（300） | `0.8` | — | `tactics.py` |
+| `KEEPER_ADVANCE_BALL_GAP_M`（301） | `0.55` | — | `tactics.py` |
+| `KEEPER_FAST_SHOT_MPS`（302） | `0.8` | — | `player.py`, `tactics.py` |
+| `KEEPER_INCOMING_VX_MPS`（303） | `-0.2` | — | `player.py`, `tactics.py` |
+| `KEEPER_FOOT_REACH_M`（304） | `0.4` | — | `tactics.py` |
+| `KEEPER_GOALSIDE_MARGIN_M`（305） | `0.2` | — | `player.py` |
+| `KICKOFF_SIDE_ANGLE_RAD`（306） | `math.radians(45)` | — | `player.py` |
+| `KICKOFF_PASS_ANGLE_RAD`（307） | `math.radians(45)` | 低力度向前斜推，主罚连续跟进，避免横传长时间暴露。 | `main.py` |
+| `KICKOFF_RECEIVER_X_M`（308） | `-0.8` | 给行走惯性留半场余量，避免接应者在中线附近越界。 | `main.py` |
+| `KICKOFF_RECEIVER_Y_M`（309） | `2.05` | — | `main.py` |
+| `KICKOFF_FOLLOW_S`（310） | `4.0` | — | `tactics.py` |
+| `KICKOFF_AUDIT_S`（311） | `0.25` | — | `main.py` |
+| `KICKOFF_EVIDENCE_S`（312） | `8.0` | 取证窗口独立于4秒接应保持，不用于裁判放行。 | `main.py` |
+| `PRESS_SUPPORT_LOOKAHEAD_S`（313） | `0.6` | — | `tactics.py` |
+| `PRESS_SUPPORT_DEPTH_M`（314） | `0.8` | — | — |
+| `PRESS_SUPPORT_WIDTH_M`（315） | `1.6` | — | — |
+| `BALL_TURN_LATENCY_S_PER_RAD`（316） | `0.25` | 到球估计考虑转身；不假定机器人能瞬时变向。 | `utils/ball_motion.py` |
+| `PASS_FLIGHT_ESTIMATE_SPEED_MPS`（317） | `1.5` | — | `tactics.py` |
+| `PASS_INTERCEPT_FRACTIONS`（318） | `(0.25,0.5,0.75,1.0)` | — | `tactics.py` |
+| `PASS_RACE_MARGIN_S`（319） | `0.15` | — | `tactics.py` |
+| `RESTART_SUPPORT_DEPTH_M`（320） | `2.5` | — | `main.py` |
+| `TACTIC_CLEARANCE_Y_M`（321） | `3.0` | — | `tactics.py` |
+| `TACTIC_TARGET_REFRESH_M`（322） | `0.5` | — | — |
+| `TACTIC_MIN_ACTION_HOLD_S`（323） | `0.35` | — | — |
+| `RESTART_SAFE_PASS_POWER`（324） | `1.8` | — | — |
+| `NAV_STALL_S`（327） | `0.8` | 寻路无进展时改道；这些计时不用于比赛放行。 | `player.py` |
+| `NAV_PROGRESS_M`（328） | `0.18` | — | `player.py` |
+| `NAV_DETOUR_LENGTH_M`（329） | `1.1` | — | `player.py` |
+| `NAV_DETOUR_HOLD_S`（330） | `0.9` | — | `player.py` |
+| `NAV_DETOUR_ARRIVE_M`（331） | `0.25` | — | `player.py` |
+| `NAV_ROLE_ROTATE_S`（332） | `1.6` | — | `player.py` |
+| `NAV_TARGET_CHANGE_M`（333） | `2.0` | — | `player.py` |
+| `NAV_ESCAPE_ANGLES`（334） | `tuple(math.radians(a) for a in (60,-60,90,-90,120,-120,180))` | — | `player.py` |
+| `TACTIC_RECOVERY_OFFSET_M`（335） | `1.2` | — | — |
+| `READY_RETURN_X_M`（338） | `-0.65` | 重开回位、返场与门线救险 | `main.py` |
+| `READY_RETURN_LANE_M`（339） | `2.5` | — | `main.py` |
+| `READY_TEAM_SEPARATION_M`（340） | `0.85` | — | `main.py` |
+| `GOAL_DANGER_DEPTH_M`（341） | `1.5` | — | `utils/rules.py` |
+| `GOAL_DANGER_WIDTH_MARGIN_M`（342） | `0.6` | — | `tactics.py`, `utils/rules.py` |
+| `GOAL_LINE_KICK_FIELD_MARGIN_M`（343） | `0.03` | — | `player.py` |
+| `GOAL_CLEAR_SIDE_M`（344） | `2.8` | — | `player.py` |
+| `GOAL_CLEAR_FORWARD_M`（345） | `4.0` | — | `tactics.py` |
+| `GOAL_CLEAR_AIM_HOLD_S`（346） | `0.9` | — | `player.py` |
+| `GOAL_CLEAR_AIM_RESET_M`（347） | `0.8` | — | `player.py` |
+| `GOAL_CLEAR_SWITCH_ADVANTAGE_M`（348） | `0.25` | — | `player.py` |
+| `GOAL_CLEAR_BLOCKED_M`（349） | `0.35` | — | `player.py` |
+| `ACTIVE_REPOSITION_M`（350） | `0.75` | — | `player.py` |
+| `ACTIVE_REPOSITION_MIN_BALL_M`（351） | `0.65` | — | `player.py` |
+| `READY_PRESS_X_M`（354） | `-0.8` | 2026-11-18：比赛收益优先。净胜至少两球才收缩；落后全队前压。 | — |
+| `READY_PRESS_WING_M`（355） | `2.3` | — | — |
+| `READY_BASE_X_M`（356） | `-5.8` | — | `main.py` |
+| `ATTACK_BASE_DEPTH_M`（357） | `4.5` | — | — |
+| `ATTACK_BASE_LIMIT_X_M`（358） | `1.0` | — | — |
+| `CHASE_BASE_DEPTH_M`（359） | `3.5` | — | — |
+| `DEFEND_TRANSITION_X_M`（360） | `1.5` | — | — |
+| `MARK_GOALSIDE_M`（361） | `0.85` | — | `tactics.py` |
+| `MARK_SWITCH_COST_M`（362） | `0.5` | — | `tactics.py` |
+| `PRESS_GOALSIDE_M`（363） | `0.55` | — | — |
+| `PRESS_CONTEST_M`（364） | `1.4` | — | — |
+| `TACKLE_ENGAGE_M`（365） | `2.0` | — | `tactics.py` |
+| `TACKLE_REENGAGE_M`（366） | `2.5` | — | — |
+| `TACKLE_GOALSIDE_MARGIN_M`（367） | `0.35` | — | `tactics.py` |
+| `TACKLE_SWITCH_ADVANTAGE_M`（368） | `0.6` | 接近同一球时保留处理者，队友明显更近才接替。 | `tactics.py` |
+| `CORNER_LANE_RADIUS_M`（369） | `0.85` | — | `main.py` |
+| `CORNER_BALL_CLEAR_M`（370） | `1.3` | — | `main.py` |
+| `CORNER_YIELD_STEP_M`（371） | `1.6` | — | `main.py` |
+| `CORNER_SUPPORT_INSET_M`（372） | `2.4` | — | `main.py` |
+| `TOUCHLINE_ZONE_M`（373） | `0.8` | — | `evaluation.py`, `tactics.py`, `utils/rules.py` |
+| `LIVE_BALL_FIELD_MARGIN_M`（374） | `0.03` | — | `utils/rules.py` |
+| `TOUCHLINE_ROBOT_EXCURSION_M`（375） | `0.85` | SDK实测球后接近到边线外约0.53m，留完成动作的空间 | `utils/rules.py` |
+| `BOUNDARY_RETURN_DEPTH_M`（376） | `2.0` | — | `tactics.py` |
+| `BOUNDARY_INWARD_M`（377） | `2.0` | — | `tactics.py` |
+| `BOUNDARY_RECEIVE_INSET_M`（378） | `1.0` | — | `tactics.py` |
+| `BOUNDARY_ARRIVAL_SPEED_MPS`（379） | `0.25` | — | `tactics.py` |
+| `RESTART_INWARD_MIN_SIN`（380） | `0.5` | — | `utils/rules.py` |
+| `PASS_RECEIVER_SPACE_M`（381） | `0.8` | — | `tactics.py` |
+| `PASS_ABORT_LANE_M`（382） | `0.4` | — | `tactics.py` |
+| `PASS_OVERSHOOT_M`（383） | `0.8` | — | `tactics.py` |
+| `PASS_OFFLINE_M`（384） | `1.2` | — | `tactics.py` |
+| `RECEIVE_CUSHION_OFFSET_M`（385） | `0.25` | — | `tactics.py` |
+| `RECEIVE_REACH_M`（386） | `0.65` | — | `tactics.py` |
+| `RECEIVE_SPEED_MPS`（387） | `0.7` | — | `player.py`, `tactics.py` |
+| `RECEIVE_LOOKAHEAD_S`（388） | `0.45` | — | — |
+| `PASS_MIN_FLIGHT_S`（389） | `0.35` | — | — |
+| `PASS_RECEIVE_GRACE_S`（390） | `1.2` | — | `tactics.py` |
+| `PASS_READY_TOL_M`（391） | `0.45` | — | `tactics.py` |
+| `CONTROL_HOLD_S`（392） | `0.22` | — | `evaluation.py` |
+| `CONTROL_REACH_M`（393） | `0.9` | — | `evaluation.py` |
+| `CONTROL_ADVANTAGE_M`（394） | `0.15` | — | `evaluation.py` |
+| `CONTROL_LOSS_S`（395） | `1.2` | — | `evaluation.py` |
+| `EVENT_CLEARANCE_TRAVEL_M`（396） | `1.5` | — | `evaluation.py` |
+| `EVENT_CLEARANCE_MARGIN_M`（397） | `0.4` | — | `evaluation.py` |
+| `EVENT_WINDOW_S`（398） | `6.0` | — | `evaluation.py` |
+| `EVENT_BOUNDARY_RECOVER_M`（399） | `1.0` | — | `evaluation.py` |
+| `EVENT_HISTORY_LIMIT`（400） | `200` | — | `evaluation.py` |
+| `REWARD_RECEIVE`（401） | `0.2` | — | `evaluation.py`, `tactics.py` |
+| `REWARD_LOSS`（402） | `-0.2` | — | `evaluation.py`, `tactics.py` |
+| `REWARD_INTERCEPT`（403） | `0.3` | — | `evaluation.py` |
+| `REWARD_DISPOSSESSED`（404） | `-0.3` | — | `evaluation.py`, `tactics.py` |
+| `REWARD_BOUNDARY_SAVE`（405） | `0.3` | — | `evaluation.py` |
+| `REWARD_CLEARANCE`（406） | `0.6` | — | `evaluation.py` |
+| `REWARD_PENALTY`（407） | `-0.5` | — | `evaluation.py` |
+| `REWARD_GOAL`（408） | `1.0` | — | `evaluation.py` |
+| `GOAL_RESCUE_BACK_MARGIN_M`（409） | `0.1` | — | `player.py`, `utils/rules.py` |
+| `GOAL_RESCUE_POST_MARGIN_M`（410） | `0.25` | — | `player.py`, `utils/rules.py` |
+| `SHOT_BOX_POWER`（413） | `8.5` | 对方禁区内射门，保留近门准确性。 | `player.py` |
+| `SHOT_FOOT_REACH_M`（414） | `0.8` | 对方半场脚下球优先射门；仅无压迫首脚允许短调。 | `player.py` |
+| `SHOT_FOLLOW_REACH_M`（415） | `1.2` | 首脚后球仍近身时继续补射，任务结束也不重新准备。 | `player.py` |
+| `SIDE_TACKLE_POWER`（416） | `6.5` | 侧身近球抢断：先改变球路，不等完整正面调整。 | `player.py`, `tactics.py` |
+| `SIDE_TACKLE_REACH_M`（417） | `0.9` | — | `player.py` |
+| `SIDE_TACKLE_FORWARD_COS`（418） | `0.5` | — | `player.py` |
+| `SHOT_PRESSURE_DISTANCE_M`（419） | `2.5` | 对手距球或机器人不超过此值，立即请求出脚。 | `player.py` |
+| `URGENT_STRIKE_REACH_M`（420） | `1.0` | 压迫近身响应，见大脚响应记录 | `player.py` |
+| `URGENT_STRIKE_RETRY_S`（421） | `2.0` | 压迫近身响应，见大脚响应记录 | `player.py` |
+| `SHOT_SETUP_MAX_S`（422） | `0.45` | 无压迫时仅允许一次短调整，不能无限等站位。 | `player.py` |
+| `SHOT_SETUP_RESET_M`（423） | `0.8` | — | `player.py` |
+| `SHOT_SETUP_REACH_M`（424） | `1.3` | — | `player.py` |
+| `SHOT_SETUP_LATERAL_M`（425） | `0.3` | — | `player.py` |
+| `SHOT_SETUP_BEHIND_M`（426） | `0.1` | — | `player.py` |
+| `SHOT_SETUP_BALL_SPEED_MPS`（427） | `0.35` | — | `player.py` |
+| `SHOT_SETUP_HEADING_TOL_RAD`（428） | `math.radians(15)` | 无压迫调整时同时对准出球方向。 | `player.py` |
+| `ATTACK_SUPPORT_BALL_GAP_M`（429） | `1.15` | — | `tactics.py` |
+| `ATTACK_SUPPORT_HANDLER_GAP_M`（430） | `0.85` | — | `tactics.py` |
+| `ATTACK_SHOT_LANE_RADIUS_M`（431） | `0.65` | — | `tactics.py` |
+| `ATTACK_SHOT_LANE_STEP_M`（432） | `0.8` | — | `main.py`, `tactics.py` |
+| `DEFENSE_SCREEN_DISTANCE_M`（433） | `1.8` | 第二名前场人封球到己方门的线路。 | `tactics.py` |
+| `DEFENSE_SCREEN_KEEPER_GAP_M`（434） | `1.2` | — | `tactics.py` |
+| `DEFENSE_SCREEN_Y_LIMIT_M`（435） | `1.6` | — | `tactics.py` |
+| `RESTART_RECEIVER_ADVANCE_M`（436） | `2.5` | — | `main.py` |
+| `RESTART_RECEIVER_WIDTH_M`（437） | `2.0` | — | `main.py` |
+| `OUR_HALF_THROW_RECEIVER_DISTANCE_SCALE`（438） | `1.6` | 我方半场边线球：接应点距主罚球员增加60%，仍钳制在场内。 | `main.py` |
+| `RESTART_RECEIVER_LANE_GAP_M`（439） | `0.95` | 接应者让出实际出球及主罚接近通道，宽于门球挡线检测。 | `main.py` |
+| `RESTART_RECEIVER_YIELD_STEP_M`（440） | `1.2` | 已挡在通道上时先向侧面就近让开。 | `main.py` |
 
 ## 附录 C. 全部源码类与函数定位
 
@@ -1431,57 +1439,58 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `_behind_ball` | 72 | 函数 |
 | `Player` | 88 | 类 |
 | `Player.__init__` | 92 | 方法 |
-| `Player.is_kicking` | 174 | 方法 |
-| `Player.pose` | 179 | 方法 |
-| `Player.mode` | 187 | 方法 |
-| `Player.is_fallen` | 193 | 方法 |
-| `Player.fall_down_state` | 197 | 方法 |
-| `Player.penalty` | 203 | 方法 |
-| `Player.is_penalized` | 211 | 方法 |
-| `Player.set_velocity` | 218 | 方法 |
-| `Player._motion_allowed` | 267 | 方法 |
-| `Player.stop` | 272 | 方法 |
-| `Player.kick` | 281 | 方法 |
-| `Player._restart_power` | 393 | 方法 |
-| `Player.plan_kick` | 436 | 方法 |
-| `Player._goal_target_for_direction` | 458 | 方法 |
-| `Player._in_backfield` | 474 | 方法 |
-| `Player._draw_kick_target` | 484 | 方法 |
-| `Player.release_kick` | 499 | 方法 |
-| `Player.kick_can_score` | 510 | 方法 |
-| `Player.request_mode` | 540 | 方法 |
-| `Player.get_up` | 554 | 方法 |
-| `Player.ensure_ready` | 567 | 方法 |
-| `Player.face_to` | 621 | 方法 |
-| `Player.reset_navigation` | 629 | 方法 |
-| `Player._navigation_target` | 644 | 方法 |
-| `Player.walk_to` | 678 | 方法 |
-| `Player._path_waypoint` | 808 | 方法 |
-| `Player._plan_heading` | 819 | 方法 |
-| `Player.clearance_target` | 851 | 方法 |
-| `Player.clearance_target.clearance` | 851 | 函数 |
-| `Player.strike_power` | 880 | 方法 |
-| `Player._shot_under_pressure` | 903 | 方法 |
-| `Player.urgent_strike_ready` | 911 | 方法 |
-| `Player._prepare_unpressured_shot` | 926 | 方法 |
-| `Player.chase_defensively` | 957 | 方法 |
-| `Player.shot_priority_ready` | 992 | 方法 |
-| `Player.clearance_followup_ready` | 1004 | 方法 |
-| `Player.play_ball` | 1014 | 方法 |
-| `Player.defend_goal` | 1053 | 方法 |
-| `Player.recovery_side_ready` | 1085 | 方法 |
-| `Player.turn_and_clear` | 1106 | 方法 |
-| `Player.recover_position` | 1119 | 方法 |
-| `Player.receive_ball` | 1137 | 方法 |
-| `Player.block_path_projection` | 1149 | 方法 |
-| `Player.attack` | 1175 | 方法 |
-| `Player.guard` | 1200 | 方法 |
-| `Player.support` | 1228 | 方法 |
-| `Player.wait_away` | 1258 | 方法 |
-| `Player.recover_inactivity` | 1269 | 方法 |
-| `Player.take_kickoff` | 1367 | 方法 |
-| `Player.move_to_position` | 1410 | 方法 |
-| `Player._angular` | 1425 | 方法 |
+| `Player.is_kicking` | 176 | 方法 |
+| `Player.pose` | 181 | 方法 |
+| `Player.mode` | 189 | 方法 |
+| `Player.is_fallen` | 195 | 方法 |
+| `Player.fall_down_state` | 199 | 方法 |
+| `Player.penalty` | 205 | 方法 |
+| `Player.is_penalized` | 213 | 方法 |
+| `Player.set_velocity` | 220 | 方法 |
+| `Player._motion_allowed` | 269 | 方法 |
+| `Player.stop` | 274 | 方法 |
+| `Player.kick` | 283 | 方法 |
+| `Player._restart_power` | 398 | 方法 |
+| `Player.plan_kick` | 441 | 方法 |
+| `Player._goal_target_for_direction` | 463 | 方法 |
+| `Player._in_backfield` | 479 | 方法 |
+| `Player._draw_kick_target` | 489 | 方法 |
+| `Player.release_kick` | 504 | 方法 |
+| `Player.kick_can_score` | 515 | 方法 |
+| `Player.request_mode` | 545 | 方法 |
+| `Player.get_up` | 559 | 方法 |
+| `Player.ensure_ready` | 572 | 方法 |
+| `Player.face_to` | 626 | 方法 |
+| `Player.reset_navigation` | 634 | 方法 |
+| `Player._navigation_target` | 651 | 方法 |
+| `Player.walk_to` | 685 | 方法 |
+| `Player._path_waypoint` | 815 | 方法 |
+| `Player._plan_heading` | 826 | 方法 |
+| `Player.clearance_target` | 858 | 方法 |
+| `Player.clearance_target.clearance` | 866 | 函数 |
+| `Player.strike_power` | 887 | 方法 |
+| `Player._shot_under_pressure` | 910 | 方法 |
+| `Player.urgent_strike_ready` | 918 | 方法 |
+| `Player._prepare_unpressured_shot` | 933 | 方法 |
+| `Player.chase_defensively` | 964 | 方法 |
+| `Player.shot_priority_ready` | 999 | 方法 |
+| `Player.clearance_followup_ready` | 1011 | 方法 |
+| `Player.play_ball` | 1021 | 方法 |
+| `Player.defend_goal` | 1060 | 方法 |
+| `Player.recovery_side_ready` | 1092 | 方法 |
+| `Player.turn_and_clear` | 1113 | 方法 |
+| `Player.recover_position` | 1126 | 方法 |
+| `Player.receive_ball` | 1144 | 方法 |
+| `Player.block_path_projection` | 1156 | 方法 |
+| `Player.attack` | 1182 | 方法 |
+| `Player.guard` | 1207 | 方法 |
+| `Player.support` | 1235 | 方法 |
+| `Player.wait_away` | 1265 | 方法 |
+| `Player.recover_inactivity` | 1276 | 方法 |
+| `Player.recover_inactivity.goal_gap` | 1324 | 函数 |
+| `Player.take_kickoff` | 1418 | 方法 |
+| `Player.move_to_position` | 1461 | 方法 |
+| `Player._angular` | 1476 | 方法 |
 
 ### `src/tactics.py`
 
@@ -1780,6 +1789,25 @@ Sink 的 `begin/flush/_new/_rgba` 管帧和图元元数据，其余同名方法�
 | `DefensiveChase.test_rule_boundary_can_still_stop_full_speed_request` | 125 |
 | `DefensiveChase.test_chase_does_not_call_normal_navigation_or_preparation` | 131 |
 | `DefensiveChase.test_ball_leaving_own_half_ends_chase_without_flag_leak` | 140 |
+
+### `tests/test_defensive_clearance_recovery.py`（14 项）
+
+| 测试类 / 方法 | 定义行 |
+| --- | ---: | --- |
+| `DefensiveClearanceRecovery.test_retreating_ball_refreshes_before_two_seconds_and_replans_aim` | 38 |
+| `DefensiveClearanceRecovery.test_retreating_ball_updates_real_activity_but_not_clearance_budget` | 50 |
+| `DefensiveClearanceRecovery.test_worsening_refresh_does_not_repeat_for_same_ball_or_each_frame` | 59 |
+| `DefensiveClearanceRecovery.test_forward_clearance_progress_starts_new_retry_window` | 69 |
+| `DefensiveClearanceRecovery.test_safe_outward_movement_counts_but_backward_diagonal_does_not` | 77 |
+| `DefensiveClearanceRecovery.test_lateral_approach_to_goal_opening_also_triggers_correction` | 84 |
+| `DefensiveClearanceRecovery.test_four_seconds_of_bad_progress_yields_task_despite_robot_moving` | 91 |
+| `DefensiveClearanceRecovery.test_still_ball_keeps_existing_two_second_refresh` | 102 |
+| `DefensiveClearanceRecovery.test_front_half_ball_retreat_keeps_original_progress_and_shooting` | 109 |
+| `DefensiveClearanceRecovery.test_second_defender_covers_even_when_possession_estimate_is_ours_or_loose` | 124 |
+| `DefensiveClearanceRecovery.test_second_player_resumes_attack_as_soon_as_home_pressure_is_gone` | 136 |
+| `DefensiveClearanceRecovery.test_corrective_handoff_requires_advantage_and_releases_old_task_first` | 143 |
+| `DefensiveClearanceRecovery.test_worsening_does_not_change_handler_without_better_teammate` | 161 |
+| `DefensiveClearanceRecovery.test_stopped_and_opponent_restart_cancel_without_corrective_kick` | 167 |
 
 ### `tests/test_defensive_cover.py`（3 项）
 

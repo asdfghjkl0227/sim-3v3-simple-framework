@@ -582,13 +582,13 @@ class TeamTactics:
         intercept,_ = motion.intercept(context,player.pose)
         return Intent('press:approach' if role=='press:tackle' else role,intercept or ball,receive=True)
 
-    def _choose_tackler(self,context,players):
+    def _choose_tackler(self,context,players, *, switch_advantage=TACKLE_SWITCH_ADVANTAGE_M):
         """同一争球过程保持处理者；资格筛选在调用处，不能锁住已被突破的人。"""
         ball = (context.ball.x,context.ball.y)
         best = min(players,key=lambda p:distance(point_of(p),ball))
         previous = next((p for p in players if p.id == self.attacker_id),None)
         if (previous is not None and context.now >= getattr(previous,'routing_blocked_until',0.)
-                and distance(point_of(previous),ball) <= distance(point_of(best),ball)+TACKLE_SWITCH_ADVANTAGE_M):
+                and distance(point_of(previous),ball) <= distance(point_of(best),ball)+switch_advantage):
             best = previous
         if best.id != self.attacker_id:
             self.attacker_id,self.attacker_since = best.id,context.now
@@ -692,7 +692,9 @@ class TeamTactics:
             handler = self._choose_tackler(context,shot_options)
             intercept = ball
         elif goal_danger(context) or home_clear:
-            handler = self._choose_tackler(context,candidates)
+            recheck = ball[0] < HOME_HALF_TRIGGER_X_M and any(p.defensive_clearance_recheck for p in candidates)
+            handler = self._choose_tackler(context,candidates,switch_advantage=(
+                DEFENSE_CLEAR_SWITCH_ADVANTAGE_M if recheck else TACKLE_SWITCH_ADVANTAGE_M))
             intercept = ball if motion.speed<=RECEIVE_SPEED_MPS else motion.intercept(context,handler.pose)[0] or ball
             self.pass_plan = None
         else:
@@ -786,7 +788,8 @@ class TeamTactics:
             if goal_danger(context):
                 target=self._cover_target(context,self._keeper_target(context,motion))
                 role='press:outlet'
-            elif threatened or incoming:
+            elif threatened or incoming or (home_clear and ball[0] < HOME_HALF_TRIGGER_X_M
+                                            and handler._shot_under_pressure()):
                 # 第二人直接封球到门的线路，保持在逼抢者后方，不与他一起挤球。
                 length = max(distance(predicted,goal),DEFENSE_SCREEN_DISTANCE_M)
                 target=(predicted[0]+(goal[0]-predicted[0])*DEFENSE_SCREEN_DISTANCE_M/length,
